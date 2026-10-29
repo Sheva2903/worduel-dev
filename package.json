@@ -1,0 +1,17 @@
+{
+  "name": "worduel",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "mobile": "npm run start --workspace @worduel/mobile",
+    "server": "npm run dev --workspace @worduel/server",
+    "build:server": "npm run build --workspace @worduel/server",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "engines": {
+    "node": "^22.13.0 || ^24.3.0 || >=26.0.0"
+  }
+}
