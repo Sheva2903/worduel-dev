@@ -8,14 +8,15 @@ import {
   ScrollView,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { evaluateGuess, type Guess } from './game';
-import { Board, Button, Header, Keypad } from './components';
+import { Board, Button, GuessFeedback, Header, Keypad } from './components';
 import { colors as C } from './theme';
 import { styles as s } from './styles';
-import { demoAnswer, demoWords } from './prototypeData';
+import { demoAnswer, demoWords, sampleGames } from './prototypeData';
 
 type Screen =
   | 'home'
@@ -25,15 +26,19 @@ type Screen =
   | 'lobby'
   | 'match'
   | 'result'
-  | 'stats';
+  | 'stats'
+  | 'journalEntry';
 type Outcome = 'win' | 'loss' | 'draw';
 type RecordItem = {
   mode: 'solo' | 'match';
   outcome: Outcome;
-  attempts: number;
+  guesses: Guess[];
+  answer: string;
+  date: string;
 };
 
 export default function App() {
+  const { width, height } = useWindowDimensions();
   const [screen, setScreen] = useState<Screen>('home');
   const [nickname, setNickname] = useState('Player');
   const [nameInput, setNameInput] = useState('Player');
@@ -48,7 +53,21 @@ export default function App() {
   const [opponentReady, setOpponentReady] = useState(false);
   const [seconds, setSeconds] = useState(300);
   const [outcome, setOutcome] = useState<Outcome>('win');
-  const [records, setRecords] = useState<RecordItem[]>([]);
+  const [records, setRecords] = useState<RecordItem[]>(() =>
+    process.env.EXPO_PUBLIC_EMPTY_JOURNAL === '1'
+      ? []
+      : sampleGames.map(({ mode: sampleMode, words }) => ({
+          mode: sampleMode,
+          outcome: 'win',
+          guesses: words.map((word) => ({
+            word,
+            marks: evaluateGuess(word, demoAnswer),
+          })),
+          answer: demoAnswer,
+          date: new Date().toLocaleDateString(),
+        })),
+  );
+  const [selectedRecord, setSelectedRecord] = useState<RecordItem | null>(null);
   const [hasSolo, setHasSolo] = useState(false);
   const [soloSnapshot, setSoloSnapshot] = useState<{
     guesses: Guess[];
@@ -63,6 +82,8 @@ export default function App() {
       setScreen('home');
     } else if (screen === 'match') {
       setScreen('home');
+    } else if (screen === 'journalEntry') {
+      setScreen('stats');
     } else if (screen === 'lobby') {
       setScreen('multiplayer');
     } else setScreen('home');
@@ -85,7 +106,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [screen]);
   useEffect(() => {
-    if (screen === 'match' && seconds === 0) finish('draw', guesses.length);
+    if (screen === 'match' && seconds === 0) finish('draw', guesses);
   }, [seconds, screen]);
 
   function startGame(nextMode: 'solo' | 'match') {
@@ -97,10 +118,16 @@ export default function App() {
     if (nextMode === 'solo') setHasSolo(true);
     setScreen(nextMode);
   }
-  function finish(result: Outcome, attempts: number) {
+  function finish(result: Outcome, completedGuesses: Guess[]) {
     setOutcome(result);
     setRecords((previous) => [
-      { mode, outcome: result, attempts },
+      {
+        mode,
+        outcome: result,
+        guesses: completedGuesses,
+        answer: demoAnswer,
+        date: new Date().toLocaleDateString(),
+      },
       ...previous,
     ]);
     if (mode === 'solo') setHasSolo(false);
@@ -125,7 +152,7 @@ export default function App() {
       return;
     }
     if (!demoWords.has(current)) {
-      setMessage('Not in the demo word list. Try CRANE or SLATE.');
+      setMessage('Word not found. Try another word.');
       return;
     }
     const next = [
@@ -134,8 +161,8 @@ export default function App() {
     ];
     setGuesses(next);
     setCurrent('');
-    if (current === demoAnswer) finish('win', next.length);
-    else if (next.length === 6 && mode === 'solo') finish('loss', next.length);
+    if (current === demoAnswer) finish('win', next);
+    else if (next.length === 6 && mode === 'solo') finish('loss', next);
     else if (next.length === 6)
       setMessage('No attempts left. Your opponent is still playing.');
   }
@@ -153,7 +180,7 @@ export default function App() {
       return;
     }
     if (code.trim().toUpperCase() !== 'PLAY42') {
-      setMessage('Room not found. Try the demo code PLAY42.');
+      setMessage('Room not found. Check the code and try again.');
       return;
     }
     setRoomCode('PLAY42');
@@ -190,47 +217,47 @@ export default function App() {
       ]
     : [];
   const isGame = screen === 'solo' || screen === 'match';
+  const tileSize = Math.max(36, Math.min((Math.min(width, 480) - 60) / 5, (height - (screen === 'match' ? 380 : 310)) / 6, 64));
+  const wins = records.filter((record) => record.outcome === 'win').length;
+  const losses = records.filter((record) => record.outcome === 'loss').length;
 
   return (
     <SafeAreaView style={s.safe}>
       <StatusBar style="dark" />
       <View style={s.flex}>
         <ScrollView
-          contentContainerStyle={[s.page, isGame && s.gamePage]}
+          contentContainerStyle={[s.page, isGame && s.gamePage, screen === 'home' && s.homePage]}
           keyboardShouldPersistTaps="handled"
         >
           {screen === 'home' && (
             <>
-              <View style={s.homeTop}>
-                <View accessibilityLabel="Worduel" style={s.brandMark}>
-                  <View style={s.brandTile} />
-                  <View style={s.brandTile} />
-                  <View style={s.brandTile} />
-                  <View style={s.brandTile} />
-                  <View style={[s.brandTile, s.brandTileFilled]} />
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`Edit nickname, ${nickname}`}
-                  onPress={() => {
-                    setNameInput(nickname);
-                    setScreen('nickname');
-                  }}
-                  style={s.profile}
-                >
-                  <Text style={s.profileIcon}>
-                    {nickname.charAt(0).toUpperCase()}
+              <View style={s.homeHero}>
+                <View style={s.homeTop}>
+                  <Text accessibilityRole="header" style={s.wordmark}>
+                    worduel<Text style={s.wordmarkDot}>.</Text>
                   </Text>
-                  <Text style={s.profileText}>{nickname}</Text>
-                  <Text style={s.profileArrow}>⌄</Text>
-                </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit nickname, ${nickname}`}
+                    onPress={() => {
+                      setNameInput(nickname);
+                      setScreen('nickname');
+                    }}
+                    style={s.profile}
+                  >
+                    <Text style={s.profileText}>{nickname}</Text>
+                  </Pressable>
+                </View>
               </View>
               <View style={s.homeMain}>
-                <Text style={s.heroTitle}>
-                  worduel<Text style={s.wordmarkDot}>.</Text>
-                </Text>
-                <Text style={s.homeSubtitle}>A word game for one or two.</Text>
-                <View style={s.homeActions}>
+                <View style={s.homeMark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                  {'WORDS'.split('').map((letter) => (
+                    <View key={letter} style={s.homeMarkTile}>
+                      <Text style={s.homeMarkLetter}>{letter}</Text>
+                    </View>
+                  ))}
+                </View>
+                <View style={s.homeModes}>
                   <Pressable
                     accessibilityRole="button"
                     onPress={() =>
@@ -242,16 +269,17 @@ export default function App() {
                         : startGame('solo')
                     }
                     style={({ pressed }) => [
-                      s.homePrimary,
+                      s.homeMode,
                       pressed && s.pressed,
                     ]}
                   >
-                    <Text style={s.homePrimaryText}>
-                      {hasSolo ? 'Continue solo' : 'Play solo'}
-                    </Text>
-                    <Text style={s.homePrimaryDetail}>
-                      Practice at your own pace
-                    </Text>
+                    <View style={s.modeCopy}>
+                      <Text style={s.homeModeText}>
+                        {hasSolo ? 'Continue solo' : 'Play solo'}
+                      </Text>
+                      <Text style={s.homeModeDetail}>1 player</Text>
+                    </View>
+                    <Text style={s.homeActionArrow}>→</Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
@@ -260,35 +288,34 @@ export default function App() {
                       setScreen('multiplayer');
                     }}
                     style={({ pressed }) => [
-                      s.homeSecondary,
+                      s.homeMode,
                       pressed && s.pressed,
                     ]}
                   >
-                    <Text style={s.homeSecondaryText}>Play with a friend</Text>
-                    <Text style={s.homeSecondaryDetail}>
-                      A five-minute duel
-                    </Text>
+                    <View style={s.modeCopy}>
+                      <Text style={s.homeModeText}>Play with a friend</Text>
+                      <Text style={s.homeModeDetail}>2 players · 5 minutes</Text>
+                    </View>
+                    <Text style={s.homeActionArrow}>→</Text>
                   </Pressable>
                 </View>
               </View>
+              <View style={s.homeLinks}>
               <Pressable
                 accessibilityRole="button"
                 onPress={() => setScreen('stats')}
                 style={s.homeFooter}
               >
-                <Text style={s.homeFooterText}>Stats & history</Text>
+                <Text style={s.homeFooterText}>Your puzzle journal</Text>
                 <Text style={s.homeFooterArrow}>→</Text>
               </Pressable>
+              </View>
             </>
           )}
           {screen === 'nickname' && (
             <>
               <Header title="Profile" onBack={goBack} />
               <View style={s.content}>
-                <Text style={s.pageTitle}>Your nickname</Text>
-                <Text style={s.body}>
-                  Your friends will see this name in the lobby.
-                </Text>
                 <Text style={s.inputLabel}>NICKNAME</Text>
                 <TextInput
                   accessibilityLabel="Nickname"
@@ -314,20 +341,13 @@ export default function App() {
             <>
               <Header title="Play together" onBack={goBack} />
               <View style={s.content}>
-                <Text style={s.pageTitle}>Play with a friend</Text>
-                <Text style={s.body}>
-                  Create a private room or join one with a code.
+                <Text style={s.duelDetails}>
+                  Same word · 5 minutes{'\n'}First to solve, or best guess wins
                 </Text>
-                <View style={s.callout}>
-                  <Text style={s.calloutTitle}>Same word. Five minutes.</Text>
-                  <Text style={s.calloutBody}>
-                    Solve it first, or get the best guess before time runs out.
-                  </Text>
-                </View>
                 <Button label="Create a room" onPress={createRoom} />
                 <View style={s.divider}>
                   <View style={s.dividerLine} />
-                  <Text style={s.dividerText}>OR JOIN A FRIEND</Text>
+                  <Text style={s.dividerText}>OR</Text>
                   <View style={s.dividerLine} />
                 </View>
                 <Text style={s.inputLabel}>ROOM CODE</Text>
@@ -341,7 +361,7 @@ export default function App() {
                   autoCapitalize="characters"
                   maxLength={6}
                   style={s.input}
-                  placeholder="e.g. PLAY42"
+                  placeholder="Enter room code"
                   placeholderTextColor={C.muted}
                 />
                 {!!message && (
@@ -350,7 +370,6 @@ export default function App() {
                   </Text>
                 )}
                 <Button label="Join room" secondary onPress={joinRoom} />
-                <Text style={s.hint}>Demo code: PLAY42</Text>
               </View>
             </>
           )}
@@ -358,8 +377,6 @@ export default function App() {
             <>
               <Header title="Room" onBack={goBack} />
               <View style={s.content}>
-                <Text style={s.pageTitle}>Waiting room</Text>
-                <Text style={s.body}>Share the code with a friend.</Text>
                 <View style={s.roomCode}>
                   <Text style={s.roomCodeLabel}>ROOM CODE</Text>
                   <Text
@@ -382,7 +399,6 @@ export default function App() {
                     <Text style={s.playerName}>
                       {nickname} <Text style={s.you}>(you)</Text>
                     </Text>
-                    <Text style={s.playerStatus}>● Connected</Text>
                   </View>
                   <Text style={[s.readyTag, ready && s.readyTagOn]}>
                     {ready ? 'READY' : 'NOT READY'}
@@ -395,9 +411,6 @@ export default function App() {
                   <View style={s.modeCopy}>
                     <Text style={s.playerName}>
                       {opponent ? 'Alex' : 'Waiting for a friend'}
-                    </Text>
-                    <Text style={s.playerStatus}>
-                      {opponent ? '● Connected' : 'Share your room code'}
                     </Text>
                   </View>
                   {opponent && (
@@ -441,9 +454,6 @@ export default function App() {
                       </Text>
                     </Pressable>
                   )}
-                  <Text style={s.hint}>
-                    Opponent and room are simulated for this prototype.
-                  </Text>
                 </View>
               </View>
             </>
@@ -485,47 +495,45 @@ export default function App() {
                   </Pressable>
                 </View>
               )}
-              <View style={s.boardWrap}>
-                <Board guesses={guesses} current={current} />
-              </View>
-              <View style={s.messageBox}>
-                <Text accessibilityLiveRegion="polite" style={s.error}>
-                  {message || ' '}
-                </Text>
+              <View style={s.gameBoardArea}>
+                <View style={s.boardWrap}>
+                  <Board guesses={guesses} current={current} tileSize={tileSize} />
+                </View>
+                <View style={s.messageBox}>
+                  <Text accessibilityLiveRegion="polite" style={s.error}>
+                    {message || ' '}
+                  </Text>
+                </View>
               </View>
               <Keypad guesses={guesses} onKey={onKey} />
+              <GuessFeedback guesses={guesses} />
               {screen === 'match' && guesses.length === 6 && (
                 <Button
                   secondary
-                  label="Finish demo match"
-                  onPress={() => finish('draw', guesses.length)}
+                  label="Finish match"
+                  onPress={() => finish('draw', guesses)}
                 />
               )}
-              <Text style={s.gameHint}>Demo words: CRANE, SLATE</Text>
             </>
           )}
           {screen === 'result' && (
             <>
-              <Header title="Game complete" onBack={() => setScreen('home')} />
+              <Header title="Result" onBack={() => setScreen('home')} />
               <View style={s.resultContent}>
                 <Text style={s.resultTitle}>
                   {outcome === 'win'
-                    ? 'You won'
+                    ? 'Won'
                     : outcome === 'draw'
                       ? 'Draw'
-                      : 'Game over'}
-                </Text>
-                <Text style={s.resultSubtitle}>
-                  {outcome === 'win'
-                    ? `You found the word in ${guesses.length} ${guesses.length === 1 ? 'guess' : 'guesses'}.`
-                    : outcome === 'draw'
-                      ? 'This demo match ends in a draw.'
-                      : 'Better luck next time.'}
+                      : 'Not solved'}
                 </Text>
                 <View style={s.resultWord}>
-                  <Text style={s.resultWordLabel}>THE WORD WAS</Text>
+                  <Text style={s.resultWordLabel}>ANSWER</Text>
                   <Text style={s.resultWordText}>{demoAnswer}</Text>
                 </View>
+                <Text style={s.resultSubtitle}>
+                  {guesses.length} {guesses.length === 1 ? 'guess' : 'guesses'}
+                </Text>
                 <View style={s.resultActions}>
                   <Button
                     label={mode === 'solo' ? 'Play again' : 'Back to home'}
@@ -540,84 +548,89 @@ export default function App() {
                       onPress={() => setScreen('home')}
                     />
                   )}
+                  <Button
+                    label="View your journal"
+                    secondary
+                    onPress={() => setScreen('stats')}
+                  />
                 </View>
               </View>
             </>
           )}
           {screen === 'stats' && (
             <>
-              <Header title="Your stats" onBack={goBack} />
+              <Header title="Journal" onBack={goBack} />
               <View style={s.content}>
-                <Text style={s.pageTitle}>Stats & history</Text>
-                <Text style={s.body}>Your completed games.</Text>
-                <View style={s.statStrip}>
-                  {[
-                    { label: 'PLAYED', value: records.length },
-                    {
-                      label: 'WINS',
-                      value: records.filter((r) => r.outcome === 'win').length,
-                    },
-                    {
-                      label: 'LOSSES',
-                      value: records.filter((r) => r.outcome === 'loss').length,
-                    },
-                  ].map((item) => (
-                    <View key={item.label} style={s.stat}>
-                      <Text style={s.statNumber}>{item.value}</Text>
-                      <Text style={s.statLabel}>{item.label}</Text>
-                    </View>
-                  ))}
-                </View>
-                <Text style={s.sectionLabel}>RECENT GAMES</Text>
+                <Text style={s.journalSummary}>
+                  {records.length} {records.length === 1 ? 'game' : 'games'} ·{' '}
+                  {wins} {wins === 1 ? 'win' : 'wins'} ·{' '}
+                  {losses} {losses === 1 ? 'loss' : 'losses'}
+                </Text>
                 {records.length ? (
                   records.map((record, index) => (
-                    <View key={index} style={s.historyRow}>
-                      <View
-                        style={[
-                          s.historyMark,
-                          record.outcome === 'win' && s.historyWin,
-                        ]}
-                      >
-                        <Text style={s.historyMarkText}>
-                          {record.outcome === 'win'
-                            ? 'W'
-                            : record.outcome === 'draw'
-                              ? 'D'
-                              : 'L'}
-                        </Text>
+                    <Pressable
+                      key={index}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${record.mode === 'solo' ? 'Solo practice' : 'The duel'}, ${record.outcome}, ${record.guesses.length} ${record.guesses.length === 1 ? 'guess' : 'guesses'}, ${record.date}. View game.`}
+                      onPress={() => {
+                        setSelectedRecord(record);
+                        setScreen('journalEntry');
+                      }}
+                      style={({ pressed }) => [
+                        s.historyRow,
+                        pressed && s.pressed,
+                      ]}
+                    >
+                      <View style={s.journalBoard}>
+                        <Board guesses={record.guesses} compact journal />
                       </View>
                       <View style={s.modeCopy}>
-                        <Text style={s.playerName}>
+                        <Text style={s.journalAnswer}>{record.answer}</Text>
+                        <Text style={s.journalMode}>
                           {record.mode === 'solo'
                             ? 'Solo practice'
                             : 'The duel'}
                         </Text>
-                        <Text style={s.playerStatus}>
-                          {record.attempts}{' '}
-                          {record.attempts === 1 ? 'guess' : 'guesses'}
+                        <Text style={s.journalMeta}>
+                          {record.outcome} · {record.guesses.length}{' '}
+                          {record.guesses.length === 1 ? 'guess' : 'guesses'}
                         </Text>
+                        <Text style={s.journalMeta}>{record.date}</Text>
                       </View>
-                      <Text style={s.historyOutcome}>
-                        {record.outcome.toUpperCase()}
-                      </Text>
-                    </View>
+                    </Pressable>
                   ))
                 ) : (
                   <View style={s.empty}>
                     <Text style={s.emptyTitle}>No games yet.</Text>
-                    <Text style={s.emptyText}>
-                      Completed games will appear here.
-                    </Text>
                     <Button
                       label="Play solo"
-                      secondary
                       onPress={() => startGame('solo')}
                     />
                   </View>
                 )}
-                <Text style={s.hint}>
-                  Demo results last for this session only.
+              </View>
+            </>
+          )}
+          {screen === 'journalEntry' && selectedRecord && (
+            <>
+              <Header title="Journal entry" onBack={goBack} />
+              <View style={s.content}>
+                <Text style={s.pageTitle}>
+                  {selectedRecord.mode === 'solo' ? 'Solo practice' : 'The duel'}
                 </Text>
+                <Text style={s.body}>
+                  {selectedRecord.date} · {selectedRecord.outcome} ·{' '}
+                  {selectedRecord.guesses.length}{' '}
+                  {selectedRecord.guesses.length === 1 ? 'guess' : 'guesses'}
+                </Text>
+                <View style={s.boardWrap}>
+                  <Board guesses={selectedRecord.guesses} />
+                </View>
+                <GuessFeedback guesses={selectedRecord.guesses} />
+                <View style={s.resultWord}>
+                  <Text style={s.resultWordLabel}>ANSWER</Text>
+                  <Text style={s.resultWordText}>{selectedRecord.answer}</Text>
+                </View>
               </View>
             </>
           )}

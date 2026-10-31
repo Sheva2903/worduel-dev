@@ -21,6 +21,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "test": "node --experimental-strip-types --test game.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "private": true

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import type { Guess, Mark } from './game';
 import { styles as s } from './styles';
@@ -62,19 +63,15 @@ function Tile({
   letter = '',
   mark,
   small = false,
+  journal = false,
+  size,
 }: {
   letter?: string;
   mark?: Mark;
   small?: boolean;
+  journal?: boolean;
+  size?: number;
 }) {
-  const symbol =
-    mark === 'correct'
-      ? '●'
-      : mark === 'present'
-        ? '◆'
-        : mark === 'absent'
-          ? '–'
-          : '';
   const label = mark
     ? `${letter ? `${letter}, ` : ''}${mark === 'correct' ? 'correct position' : mark === 'present' ? 'in word, wrong position' : 'not in word'}`
     : letter || 'empty';
@@ -85,6 +82,8 @@ function Tile({
       style={[
         s.tile,
         small && s.tileSmall,
+        journal && s.tileJournal,
+        size !== undefined && { width: size, height: size },
         mark === 'correct' && s.tileCorrect,
         mark === 'present' && s.tilePresent,
         mark === 'absent' && s.tileAbsent,
@@ -99,9 +98,32 @@ function Tile({
       >
         {letter}
       </Text>
-      {!!mark && (
-        <Text style={[s.tileSymbol, small && s.tileSymbolSmall]}>{symbol}</Text>
-      )}
+    </View>
+  );
+}
+
+export function GuessFeedback({ guesses }: { guesses: Guess[] }) {
+  const [expanded, setExpanded] = useState(false);
+  if (!guesses.length) return null;
+  return (
+    <View style={s.feedback}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded(!expanded)}
+        style={s.feedbackButton}
+      >
+        <Text style={s.feedbackButtonText}>
+          {expanded ? 'Hide letter feedback' : 'View letter feedback'}
+        </Text>
+      </Pressable>
+      {expanded && guesses.map((guess, index) => (
+        <Text key={index} style={s.feedbackText}>
+          {guess.word}: {guess.word.split('').map((letter, i) =>
+            `${letter} ${guess.marks[i] === 'correct' ? 'right place' : guess.marks[i] === 'present' ? 'in word, wrong place' : 'not in word'}`,
+          ).join(' · ')}
+        </Text>
+      ))}
     </View>
   );
 }
@@ -110,19 +132,25 @@ export function Board({
   guesses,
   current,
   compact = false,
+  journal = false,
+  tileSize,
 }: {
   guesses: Guess[];
   current?: string;
   compact?: boolean;
+  journal?: boolean;
+  tileSize?: number;
 }) {
   return (
-    <View style={[s.board, compact && s.boardCompact]}>
+    <View style={[s.board, tileSize !== undefined && s.boardGame, compact && s.boardCompact, journal && s.boardJournal]}>
       {Array.from({ length: 6 }, (_, row) => (
         <View key={row} style={s.tileRow}>
           {Array.from({ length: 5 }, (_, col) => (
             <Tile
               key={col}
               small={compact}
+              journal={journal}
+              size={tileSize}
               letter={
                 compact
                   ? ''

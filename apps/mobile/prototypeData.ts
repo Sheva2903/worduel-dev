@@ -1,4 +1,8 @@
 export const demoAnswer = 'APPLE';
+export const sampleGames = [
+  { mode: 'solo', words: ['CRANE', 'APPLE'] },
+  { mode: 'match', words: ['CRANE', 'SLATE', 'APPLE'] },
+] as const;
 export const demoWords = new Set([
   'APPLE',
   'CRANE',
