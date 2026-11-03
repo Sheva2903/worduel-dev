@@ -202,6 +202,13 @@ export default function App() {
     if (screen === 'match' && seconds === 0) finish('draw', guesses);
   }, [seconds, screen]);
 
+  // Cancel countdown immediately if either player becomes not ready
+  useEffect(() => {
+    if (countdown !== null && (!ready || !opponentReady)) {
+      setCountdown(null);
+    }
+  }, [ready, opponentReady, countdown]);
+
   // Match start 5-second countdown timer
   useEffect(() => {
     if (countdown === null) return;
@@ -599,8 +606,9 @@ export default function App() {
                       accessibilityRole="button"
                       onPress={() => {
                         setOpponentReady(true);
-                        setReady(true);
-                        setCountdown(5);
+                        if (ready) {
+                          setCountdown(5);
+                        }
                       }}
                       style={s.demoButton}
                     >
