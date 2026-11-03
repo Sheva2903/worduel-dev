@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Animated,
   BackHandler,
+  Easing,
+  Image,
   Platform,
   Pressable,
   SafeAreaView,
@@ -37,6 +40,89 @@ type RecordItem = {
   date: string;
 };
 
+// Animated navigation button with green wipe fill from left to right
+function AnimatedNavButton({
+  label,
+  onPress,
+  isFooter = false,
+}: {
+  label: string;
+  onPress: () => void;
+  isFooter?: boolean;
+}) {
+  const fillAnim = useRef(new Animated.Value(0)).current;
+
+  function handleIn() {
+    Animated.timing(fillAnim, {
+      toValue: 1,
+      duration: 260,
+      easing: Easing.linear,
+      useNativeDriver: false,
+    }).start();
+  }
+
+  function handleOut() {
+    Animated.timing(fillAnim, {
+      toValue: 0,
+      duration: 200,
+      easing: Easing.linear,
+      useNativeDriver: false,
+    }).start();
+  }
+
+  const fillWidth = fillAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
+
+  const textColor = fillAnim.interpolate({
+    inputRange: [0, 0.35, 1],
+    outputRange: [C.ink, C.white, C.white],
+  });
+
+  const arrowColor = fillAnim.interpolate({
+    inputRange: [0, 0.35, 1],
+    outputRange: [C.accent, C.white, C.white],
+  });
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      onPressIn={handleIn}
+      onPressOut={handleOut}
+      // @ts-ignore react-native-web supports onHoverIn & onHoverOut
+      onHoverIn={handleIn}
+      onHoverOut={handleOut}
+      style={[
+        isFooter ? s.homeFooter : s.homeMode,
+        s.navButtonContainer,
+      ]}
+    >
+      <Animated.View
+        pointerEvents="none"
+        style={[s.navFill, { width: fillWidth }]}
+      />
+      <Animated.Text
+        style={[
+          isFooter ? s.homeFooterText : s.homeModeText,
+          { color: textColor, zIndex: 1 },
+        ]}
+      >
+        {label}
+      </Animated.Text>
+      <Animated.Text
+        style={[
+          isFooter ? s.homeFooterArrow : s.homeActionArrow,
+          { color: arrowColor, zIndex: 1 },
+        ]}
+      >
+        →
+      </Animated.Text>
+    </Pressable>
+  );
+}
+
 export default function App() {
   const { width, height } = useWindowDimensions();
   const [screen, setScreen] = useState<Screen>('home');
@@ -53,6 +139,9 @@ export default function App() {
   const [opponentReady, setOpponentReady] = useState(false);
   const [seconds, setSeconds] = useState(300);
   const [outcome, setOutcome] = useState<Outcome>('win');
+  const [lastSubmittedRow, setLastSubmittedRow] = useState<number | null>(null);
+  const [countdown, setCountdown] = useState<number | null>(null);
+
   const [records, setRecords] = useState<RecordItem[]>(() =>
     process.env.EXPO_PUBLIC_EMPTY_JOURNAL === '1'
       ? []
@@ -76,6 +165,7 @@ export default function App() {
 
   function goBack() {
     setMessage('');
+    setCountdown(null);
     if (screen === 'solo') {
       setSoloSnapshot({ guesses, current });
       setHasSolo(true);
@@ -88,6 +178,7 @@ export default function App() {
       setScreen('multiplayer');
     } else setScreen('home');
   }
+
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -97,6 +188,7 @@ export default function App() {
     });
     return () => listener.remove();
   });
+
   useEffect(() => {
     if (screen !== 'match') return;
     const timer = setInterval(
@@ -105,9 +197,24 @@ export default function App() {
     );
     return () => clearInterval(timer);
   }, [screen]);
+
   useEffect(() => {
     if (screen === 'match' && seconds === 0) finish('draw', guesses);
   }, [seconds, screen]);
+
+  // Match start 5-second countdown timer
+  useEffect(() => {
+    if (countdown === null) return;
+    if (countdown === 0) {
+      setCountdown(null);
+      startGame('match');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setCountdown((c) => (c !== null ? c - 1 : null));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [countdown]);
 
   function startGame(nextMode: 'solo' | 'match') {
     setMode(nextMode);
@@ -115,9 +222,12 @@ export default function App() {
     setCurrent('');
     setMessage('');
     setSeconds(300);
+    setCountdown(null);
+    setLastSubmittedRow(null);
     if (nextMode === 'solo') setHasSolo(true);
     setScreen(nextMode);
   }
+
   function finish(result: Outcome, completedGuesses: Guess[]) {
     setOutcome(result);
     setRecords((previous) => [
@@ -133,6 +243,7 @@ export default function App() {
     if (mode === 'solo') setHasSolo(false);
     setScreen('result');
   }
+
   function onKey(key: string) {
     setMessage('');
     if (guesses.length >= 6) {
@@ -155,25 +266,64 @@ export default function App() {
       setMessage('Word not found. Try another word.');
       return;
     }
+
+    const nextIndex = guesses.length;
     const next = [
       ...guesses,
       { word: current, marks: evaluateGuess(current, demoAnswer) },
     ];
+    setLastSubmittedRow(nextIndex);
     setGuesses(next);
     setCurrent('');
-    if (current === demoAnswer) finish('win', next);
-    else if (next.length === 6 && mode === 'solo') finish('loss', next);
-    else if (next.length === 6)
+
+    if (current === demoAnswer) {
+      setTimeout(() => finish('win', next), 1200);
+    } else if (next.length === 6 && mode === 'solo') {
+      setTimeout(() => finish('loss', next), 1200);
+    } else if (next.length === 6) {
       setMessage('No attempts left. Your opponent is still playing.');
+    }
   }
+
+  // Physical keyboard support for web browser and desktop environments
+  const onKeyRef = useRef(onKey);
+  onKeyRef.current = onKey;
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' && typeof window === 'undefined') return;
+
+    function handleKeyDown(e: KeyboardEvent) {
+      const activeTag = (document.activeElement?.tagName || '').toLowerCase();
+      if (activeTag === 'input' || activeTag === 'textarea') return;
+
+      if (screen !== 'solo' && screen !== 'match') return;
+
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        onKeyRef.current('ENTER');
+      } else if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        onKeyRef.current('DELETE');
+      } else if (/^[a-zA-Z]$/.test(e.key)) {
+        e.preventDefault();
+        onKeyRef.current(e.key.toUpperCase());
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [screen]);
+
   function createRoom() {
     setRoomCode('PLAY42');
     setOpponent(false);
     setOpponentReady(false);
     setReady(false);
+    setCountdown(null);
     setMessage('');
     setScreen('lobby');
   }
+
   function joinRoom() {
     if (code.trim().toUpperCase() === 'FULL42') {
       setMessage('This room is full. Ask your friend for another code.');
@@ -187,9 +337,11 @@ export default function App() {
     setOpponent(true);
     setOpponentReady(false);
     setReady(false);
+    setCountdown(null);
     setMessage('');
     setScreen('lobby');
   }
+
   function resetSolo() {
     if (!hasSolo) {
       startGame('solo');
@@ -208,6 +360,7 @@ export default function App() {
         { text: 'New game', onPress: () => startGame('solo') },
       ]);
   }
+
   const opponentGuesses: Guess[] = guesses.length
     ? [
         {
@@ -217,7 +370,14 @@ export default function App() {
       ]
     : [];
   const isGame = screen === 'solo' || screen === 'match';
-  const tileSize = Math.max(36, Math.min((Math.min(width, 480) - 60) / 5, (height - (screen === 'match' ? 380 : 310)) / 6, 64));
+  const tileSize = Math.max(
+    36,
+    Math.min(
+      (Math.min(width, 480) - 60) / 5,
+      (height - (screen === 'match' ? 360 : 300)) / 6,
+      62,
+    ),
+  );
   const wins = records.filter((record) => record.outcome === 'win').length;
   const losses = records.filter((record) => record.outcome === 'loss').length;
 
@@ -226,16 +386,28 @@ export default function App() {
       <StatusBar style="dark" />
       <View style={s.flex}>
         <ScrollView
-          contentContainerStyle={[s.page, isGame && s.gamePage, screen === 'home' && s.homePage]}
+          contentContainerStyle={[
+            s.page,
+            isGame && s.gamePage,
+            screen === 'home' && s.homePage,
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           {screen === 'home' && (
             <>
               <View style={s.homeHero}>
                 <View style={s.homeTop}>
-                  <Text accessibilityRole="header" style={s.wordmark}>
-                    worduel<Text style={s.wordmarkDot}>.</Text>
-                  </Text>
+                  <View style={s.brandGroup}>
+                    <Image
+                      source={require('./assets/worduel_logo.png')}
+                      style={s.homeLogo}
+                      resizeMode="contain"
+                      accessibilityLabel="Worduel logo"
+                    />
+                    <Text accessibilityRole="header" style={s.wordmark}>
+                      worduel<Text style={s.wordmarkDot}>.</Text>
+                    </Text>
+                  </View>
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`Edit nickname, ${nickname}`}
@@ -243,14 +415,21 @@ export default function App() {
                       setNameInput(nickname);
                       setScreen('nickname');
                     }}
-                    style={s.profile}
+                    style={({ pressed }) => [
+                      s.profile,
+                      pressed && s.profilePressed,
+                    ]}
                   >
                     <Text style={s.profileText}>{nickname}</Text>
                   </Pressable>
                 </View>
               </View>
               <View style={s.homeMain}>
-                <View style={s.homeMark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                <View
+                  style={s.homeMark}
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                >
                   {'WORDS'.split('').map((letter) => (
                     <View key={letter} style={s.homeMarkTile}>
                       <Text style={s.homeMarkLetter}>{letter}</Text>
@@ -258,60 +437,37 @@ export default function App() {
                   ))}
                 </View>
                 <View style={s.homeModes}>
-                  <Pressable
-                    accessibilityRole="button"
+                  <AnimatedNavButton
+                    label={hasSolo ? 'Continue solo' : 'Play solo'}
                     onPress={() =>
                       hasSolo
                         ? (setGuesses(soloSnapshot.guesses),
                           setCurrent(soloSnapshot.current),
                           setMode('solo'),
+                          setLastSubmittedRow(null),
                           setScreen('solo'))
                         : startGame('solo')
                     }
-                    style={({ pressed }) => [
-                      s.homeMode,
-                      pressed && s.pressed,
-                    ]}
-                  >
-                    <View style={s.modeCopy}>
-                      <Text style={s.homeModeText}>
-                        {hasSolo ? 'Continue solo' : 'Play solo'}
-                      </Text>
-                      <Text style={s.homeModeDetail}>1 player</Text>
-                    </View>
-                    <Text style={s.homeActionArrow}>→</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
+                  />
+                  <AnimatedNavButton
+                    label="Play with a friend"
                     onPress={() => {
                       setMessage('');
                       setScreen('multiplayer');
                     }}
-                    style={({ pressed }) => [
-                      s.homeMode,
-                      pressed && s.pressed,
-                    ]}
-                  >
-                    <View style={s.modeCopy}>
-                      <Text style={s.homeModeText}>Play with a friend</Text>
-                      <Text style={s.homeModeDetail}>2 players · 5 minutes</Text>
-                    </View>
-                    <Text style={s.homeActionArrow}>→</Text>
-                  </Pressable>
+                  />
                 </View>
               </View>
               <View style={s.homeLinks}>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setScreen('stats')}
-                style={s.homeFooter}
-              >
-                <Text style={s.homeFooterText}>Your puzzle journal</Text>
-                <Text style={s.homeFooterArrow}>→</Text>
-              </Pressable>
+                <AnimatedNavButton
+                  label="Your puzzle journal"
+                  isFooter
+                  onPress={() => setScreen('stats')}
+                />
               </View>
             </>
           )}
+
           {screen === 'nickname' && (
             <>
               <Header title="Profile" onBack={goBack} />
@@ -337,12 +493,14 @@ export default function App() {
               </View>
             </>
           )}
+
           {screen === 'multiplayer' && (
             <>
               <Header title="Play together" onBack={goBack} />
               <View style={s.content}>
                 <Text style={s.duelDetails}>
-                  Same word · 5 minutes{'\n'}First to solve, or best guess wins
+                  Same target word · 5 minutes{'\n'}First to solve, or best
+                  guess score wins
                 </Text>
                 <Button label="Create a room" onPress={createRoom} />
                 <View style={s.divider}>
@@ -373,6 +531,7 @@ export default function App() {
               </View>
             </>
           )}
+
           {screen === 'lobby' && (
             <>
               <Header title="Room" onBack={goBack} />
@@ -424,17 +583,24 @@ export default function App() {
                     label={ready ? 'Cancel ready' : 'I’m ready'}
                     secondary={ready}
                     onPress={() => {
-                      if (!ready && opponent && opponentReady)
-                        startGame('match');
-                      else setReady(!ready);
+                      if (!ready) {
+                        setReady(true);
+                        if (opponent && opponentReady) {
+                          setCountdown(5);
+                        }
+                      } else {
+                        setReady(false);
+                        setCountdown(null);
+                      }
                     }}
                   />
                   {opponent && !opponentReady && (
                     <Pressable
                       accessibilityRole="button"
                       onPress={() => {
-                        if (ready) startGame('match');
-                        else setOpponentReady(true);
+                        setOpponentReady(true);
+                        setReady(true);
+                        setCountdown(5);
                       }}
                       style={s.demoButton}
                     >
@@ -458,19 +624,32 @@ export default function App() {
               </View>
             </>
           )}
+
           {isGame && (
             <>
               <Header
                 title={screen === 'solo' ? 'Solo practice' : 'The duel'}
                 onBack={goBack}
+                rightAction={
+                  screen === 'solo' ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={resetSolo}
+                      style={({ pressed }) => [
+                        s.headerAction,
+                        pressed && s.headerActionPressed,
+                      ]}
+                    >
+                      <Text style={s.headerActionText}>New game</Text>
+                    </Pressable>
+                  ) : null
+                }
               />
-              {screen === 'match' ? (
+              {screen === 'match' && (
                 <View style={s.matchBar}>
                   <View>
                     <Text style={s.matchLabel}>TIME LEFT</Text>
-                    <Text
-                      style={s.timer}
-                    >{`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`}</Text>
+                    <Text style={s.timer}>{`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`}</Text>
                   </View>
                   <View style={s.opponent}>
                     <View>
@@ -483,21 +662,15 @@ export default function App() {
                     <Board guesses={opponentGuesses} compact />
                   </View>
                 </View>
-              ) : (
-                <View style={s.gameIntro}>
-                  <View />
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={resetSolo}
-                    style={s.newGame}
-                  >
-                    <Text style={s.newGameText}>New game</Text>
-                  </Pressable>
-                </View>
               )}
               <View style={s.gameBoardArea}>
                 <View style={s.boardWrap}>
-                  <Board guesses={guesses} current={current} tileSize={tileSize} />
+                  <Board
+                    guesses={guesses}
+                    current={current}
+                    tileSize={tileSize}
+                    lastSubmittedRow={lastSubmittedRow}
+                  />
                 </View>
                 <View style={s.messageBox}>
                   <Text accessibilityLiveRegion="polite" style={s.error}>
@@ -516,27 +689,37 @@ export default function App() {
               )}
             </>
           )}
+
           {screen === 'result' && (
             <>
               <Header title="Result" onBack={() => setScreen('home')} />
               <View style={s.resultContent}>
+                <View style={s.resultBadge}>
+                  <Text style={s.resultBadgeText}>
+                    {outcome === 'win'
+                      ? 'WIN'
+                      : outcome === 'draw'
+                        ? 'DRAW'
+                        : 'NOT SOLVED'}
+                  </Text>
+                </View>
                 <Text style={s.resultTitle}>
                   {outcome === 'win'
-                    ? 'Won'
+                    ? `Solved in ${guesses.length} ${guesses.length === 1 ? 'guess' : 'guesses'}`
                     : outcome === 'draw'
-                      ? 'Draw'
+                      ? 'Evenly matched duel'
                       : 'Not solved'}
                 </Text>
                 <View style={s.resultWord}>
                   <Text style={s.resultWordLabel}>ANSWER</Text>
                   <Text style={s.resultWordText}>{demoAnswer}</Text>
                 </View>
-                <Text style={s.resultSubtitle}>
-                  {guesses.length} {guesses.length === 1 ? 'guess' : 'guesses'}
-                </Text>
+                <View style={s.resultGridPreview}>
+                  <Board guesses={guesses} compact journal />
+                </View>
                 <View style={s.resultActions}>
                   <Button
-                    label={mode === 'solo' ? 'Play again' : 'Back to home'}
+                    label={mode === 'solo' ? 'Play new game' : 'Back to home'}
                     onPress={() =>
                       mode === 'solo' ? startGame('solo') : setScreen('home')
                     }
@@ -557,6 +740,7 @@ export default function App() {
               </View>
             </>
           )}
+
           {screen === 'stats' && (
             <>
               <Header title="Journal" onBack={goBack} />
@@ -578,7 +762,7 @@ export default function App() {
                       }}
                       style={({ pressed }) => [
                         s.historyRow,
-                        pressed && s.pressed,
+                        pressed && s.homeModePressed,
                       ]}
                     >
                       <View style={s.journalBoard}>
@@ -611,12 +795,15 @@ export default function App() {
               </View>
             </>
           )}
+
           {screen === 'journalEntry' && selectedRecord && (
             <>
               <Header title="Journal entry" onBack={goBack} />
               <View style={s.content}>
                 <Text style={s.pageTitle}>
-                  {selectedRecord.mode === 'solo' ? 'Solo practice' : 'The duel'}
+                  {selectedRecord.mode === 'solo'
+                    ? 'Solo practice'
+                    : 'The duel'}
                 </Text>
                 <Text style={s.body}>
                   {selectedRecord.date} · {selectedRecord.outcome} ·{' '}
@@ -635,6 +822,12 @@ export default function App() {
             </>
           )}
         </ScrollView>
+        {countdown !== null && (
+          <View style={s.countdownOverlay}>
+            <Text style={s.countdownPhrase}>A match begins in ...</Text>
+            <Text style={s.countdownNumber}>{countdown}</Text>
+          </View>
+        )}
       </View>
     </SafeAreaView>
   );
