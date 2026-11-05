@@ -297,7 +297,12 @@ export default function App() {
   onKeyRef.current = onKey;
 
   useEffect(() => {
-    if (Platform.OS !== 'web' && typeof window === 'undefined') return;
+    if (
+      Platform.OS !== 'web' ||
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function'
+    )
+      return;
 
     function handleKeyDown(e: KeyboardEvent) {
       const activeTag = (document.activeElement?.tagName || '').toLowerCase();
@@ -377,14 +382,24 @@ export default function App() {
       ]
     : [];
   const isGame = screen === 'solo' || screen === 'match';
-  const tileSize = Math.max(
-    36,
-    Math.min(
-      (Math.min(width, 480) - 60) / 5,
-      (height - (screen === 'match' ? 360 : 300)) / 6,
-      62,
-    ),
-  );
+  const tileSize =
+    screen === 'match'
+      ? Math.max(
+          30,
+          Math.min(
+            (Math.min(width, 480) - 60) / 5,
+            (height - 520) / 6,
+            45,
+          ),
+        )
+      : Math.max(
+          36,
+          Math.min(
+            (Math.min(width, 480) - 60) / 5,
+            (height - 300) / 6,
+            62,
+          ),
+        );
   const wins = records.filter((record) => record.outcome === 'win').length;
   const losses = records.filter((record) => record.outcome === 'loss').length;
 
@@ -396,6 +411,7 @@ export default function App() {
           contentContainerStyle={[
             s.page,
             isGame && s.gamePage,
+            screen === 'match' && s.matchPage,
             screen === 'home' && s.homePage,
           ]}
           keyboardShouldPersistTaps="handled"
@@ -480,15 +496,31 @@ export default function App() {
               <Header title="Profile" onBack={goBack} />
               <View style={s.content}>
                 <Text style={s.inputLabel}>NICKNAME</Text>
-                <TextInput
-                  accessibilityLabel="Nickname"
-                  value={nameInput}
-                  onChangeText={setNameInput}
-                  maxLength={20}
-                  style={s.input}
-                  placeholder="Your nickname"
-                  placeholderTextColor={C.muted}
-                />
+                <View style={s.inputWrap}>
+                  <TextInput
+                    accessibilityLabel="Nickname"
+                    value={nameInput}
+                    onChangeText={setNameInput}
+                    maxLength={20}
+                    style={[s.input, s.inputWithClear]}
+                    placeholder="Your nickname"
+                    placeholderTextColor={C.muted}
+                  />
+                  {nameInput.length > 0 && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Clear nickname"
+                      onPress={() => setNameInput('')}
+                      hitSlop={8}
+                      style={({ pressed }) => [
+                        s.inputClearButton,
+                        pressed && s.inputClearButtonPressed,
+                      ]}
+                    >
+                      <Text style={s.inputClearText}>✕</Text>
+                    </Pressable>
+                  )}
+                </View>
                 <Button
                   label="Save nickname"
                   disabled={!nameInput.trim()}
@@ -680,7 +712,12 @@ export default function App() {
                     lastSubmittedRow={lastSubmittedRow}
                   />
                 </View>
-                <View style={s.messageBox}>
+                <View
+                  style={[
+                    s.messageBox,
+                    screen === 'match' && s.matchMessageBox,
+                  ]}
+                >
                   <Text accessibilityLiveRegion="polite" style={s.error}>
                     {message || ' '}
                   </Text>

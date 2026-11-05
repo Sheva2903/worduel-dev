@@ -20,6 +20,9 @@ export const styles = StyleSheet.create({
   gamePage: {
     paddingHorizontal: 20,
   },
+  matchPage: {
+    paddingBottom: 8,
+  },
 
   modeCopy: { flex: 1 },
   // Home Screen
@@ -236,6 +239,34 @@ export const styles = StyleSheet.create({
     color: C.ink,
     marginBottom: 16,
   },
+  inputWrap: {
+    position: 'relative',
+    justifyContent: 'center',
+    marginBottom: 16,
+  },
+  inputWithClear: {
+    marginBottom: 0,
+    paddingRight: 44,
+  },
+  inputClearButton: {
+    position: 'absolute',
+    right: 12,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: C.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inputClearButtonPressed: {
+    opacity: 0.6,
+  },
+  inputClearText: {
+    color: C.muted,
+    fontSize: 12,
+    fontWeight: '800',
+    lineHeight: 14,
+  },
   button: {
     minHeight: 52,
     backgroundColor: C.accent,
@@ -299,6 +330,9 @@ export const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 8,
   },
+  matchMessageBox: {
+    minHeight: 24,
+  },
   error: { color: '#9E2A2B', fontSize: 13, fontWeight: '600' },
 
   // Keypad
@@ -337,8 +371,8 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     borderBottomWidth: 1.5,
     borderColor: C.line,
-    paddingBottom: 12,
-    marginBottom: 16,
+    paddingBottom: 8,
+    marginBottom: 8,
   },
   matchLabel: {
     color: C.muted,

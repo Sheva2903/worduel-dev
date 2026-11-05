@@ -155,7 +155,7 @@ function Tile({
           transform: [
             { scale: popAnim },
             { perspective: 1000 },
-            { rotateX: isLatestRow ? rotateX : '0deg' },
+            { rotateX },
           ],
         },
       ]}
