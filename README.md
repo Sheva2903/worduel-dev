@@ -1,6 +1,6 @@
 # Worduel
 
-A Wordle-inspired mobile game with offline single-player and real-time multiplayer planned. The mobile app currently contains a clickable phase 1 prototype with simulated multiplayer and a small demo word list.
+A Wordle-inspired mobile game with offline single-player and real-time multiplayer planned. Solo games use a bundled word list and randomly selected answers; multiplayer is simulated.
 
 - `apps/mobile` — Expo / React Native app
 - `apps/server` — Node.js / Socket.IO server
@@ -18,7 +18,9 @@ npm run mobile
 
 Scan the QR code with Expo Go on your phone, or press `a` for an Android emulator or `w` for a browser preview. The phone and computer normally need to be on the same network. The prototype does not require the server.
 
-In the demo, try `CRANE` or `SLATE` for feedback. Join a simulated room with code `PLAY42`, or create one and use **Simulate a friend joining**. The answer, opponent, and room are fixed demo data; nicknames, game progress, and history last only until the app reloads. This is a UI prototype, not the final dictionary, multiplayer, or persistence implementation.
+Try `CRANE` or `SLATE` for feedback. Join a simulated room with code `PLAY42`, or create one and use **Simulate a friend joining**. Solo has a random answer for each new game; the duel answer, opponent, and room are fixed demo data. Nicknames, game progress, and history last only until the app reloads.
+
+The solo guess list is the five-letter subset of the [Letterpress word list](https://github.com/lorenbrichter/Words/tree/f4976d6a6d34beb431dec8d4b443a138f4dc8bee), normalized to uppercase. It is distributed under [CC0 1.0](https://github.com/lorenbrichter/Words/blob/f4976d6a6d34beb431dec8d4b443a138f4dc8bee/LICENSE). Solo answers come from the [original Wordle answer list](https://gist.github.com/cfreshman/a03ef2cba789d8cf00c08f767e0fad7b/c46f451920d5cf6326d550fb2d6abb1642717852), also normalized to uppercase. The bundled dictionary version is `letterpress-f4976d6-cfreshman-c46f451-1`.
 
 See [Prototype walkthrough](docs/prototype-walkthrough.md) for sample games and steps to reach each screen.
 

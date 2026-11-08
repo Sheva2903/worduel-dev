@@ -20,6 +20,11 @@ import { Board, Button, GuessFeedback, Header, Keypad } from './components';
 import { colors as C } from './theme';
 import { styles as s } from './styles';
 import { demoAnswer, demoWords, sampleGames } from './prototypeData';
+import answers from './answers.json';
+import words from './words.json';
+
+const soloWords = new Set(words);
+const soloDictionaryVersion = 'letterpress-f4976d6-cfreshman-c46f451-1';
 
 type Screen =
   | 'home'
@@ -141,6 +146,12 @@ export default function App() {
   const [outcome, setOutcome] = useState<Outcome>('win');
   const [lastSubmittedRow, setLastSubmittedRow] = useState<number | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [soloPuzzle, setSoloPuzzle] = useState<{
+    answer: string;
+    dictionaryVersion: string;
+  } | null>(null);
+  const finishing = useRef(false);
+  const answer = mode === 'solo' ? (soloPuzzle?.answer ?? '') : demoAnswer;
 
   const [records, setRecords] = useState<RecordItem[]>(() =>
     process.env.EXPO_PUBLIC_EMPTY_JOURNAL === '1'
@@ -164,6 +175,7 @@ export default function App() {
   }>({ guesses: [], current: '' });
 
   function goBack() {
+    if (finishing.current) return;
     setMessage('');
     setCountdown(null);
     if (screen === 'solo') {
@@ -199,7 +211,8 @@ export default function App() {
   }, [screen]);
 
   useEffect(() => {
-    if (screen === 'match' && seconds === 0) finish('draw', guesses);
+    if (screen === 'match' && seconds === 0 && !finishing.current)
+      finish('draw', guesses);
   }, [seconds, screen]);
 
   // Cancel countdown immediately if either player becomes not ready
@@ -224,6 +237,12 @@ export default function App() {
   }, [countdown]);
 
   function startGame(nextMode: 'solo' | 'match') {
+    if (nextMode === 'solo') {
+      setSoloPuzzle({
+        answer: answers[Math.floor(Math.random() * answers.length)],
+        dictionaryVersion: soloDictionaryVersion,
+      });
+    }
     setMode(nextMode);
     setGuesses([]);
     setCurrent('');
@@ -236,13 +255,14 @@ export default function App() {
   }
 
   function finish(result: Outcome, completedGuesses: Guess[]) {
+    finishing.current = false;
     setOutcome(result);
     setRecords((previous) => [
       {
         mode,
         outcome: result,
         guesses: completedGuesses,
-        answer: demoAnswer,
+        answer,
         date: new Date().toLocaleDateString(),
       },
       ...previous,
@@ -252,6 +272,7 @@ export default function App() {
   }
 
   function onKey(key: string) {
+    if (finishing.current) return;
     setMessage('');
     if (guesses.length >= 6) {
       setMessage('No attempts left. Your opponent is still playing.');
@@ -269,7 +290,7 @@ export default function App() {
       setMessage('Enter all five letters first.');
       return;
     }
-    if (!demoWords.has(current)) {
+    if (!(mode === 'solo' ? soloWords : demoWords).has(current)) {
       setMessage('Word not found. Try another word.');
       return;
     }
@@ -277,15 +298,17 @@ export default function App() {
     const nextIndex = guesses.length;
     const next = [
       ...guesses,
-      { word: current, marks: evaluateGuess(current, demoAnswer) },
+      { word: current, marks: evaluateGuess(current, answer) },
     ];
     setLastSubmittedRow(nextIndex);
     setGuesses(next);
     setCurrent('');
 
-    if (current === demoAnswer) {
+    if (current === answer) {
+      finishing.current = true;
       setTimeout(() => finish('win', next), 1200);
     } else if (next.length === 6 && mode === 'solo') {
+      finishing.current = true;
       setTimeout(() => finish('loss', next), 1200);
     } else if (next.length === 6) {
       setMessage('No attempts left. Your opponent is still playing.');
@@ -729,6 +752,7 @@ export default function App() {
                 <Button
                   secondary
                   label="Finish match"
+                  disabled={finishing.current}
                   onPress={() => finish('draw', guesses)}
                 />
               )}
@@ -757,7 +781,7 @@ export default function App() {
                 </Text>
                 <View style={s.resultWord}>
                   <Text style={s.resultWordLabel}>ANSWER</Text>
-                  <Text style={s.resultWordText}>{demoAnswer}</Text>
+                  <Text style={s.resultWordText}>{answer}</Text>
                 </View>
                 <View style={s.resultGridPreview}>
                   <Board guesses={guesses} compact journal />
