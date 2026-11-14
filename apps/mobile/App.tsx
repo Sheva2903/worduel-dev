@@ -19,7 +19,10 @@ import { evaluateGuess, type Guess } from './game';
 import { Board, Button, GuessFeedback, Header, Keypad } from './components';
 import { colors as C } from './theme';
 import { styles as s } from './styles';
-import { demoAnswer, demoWords, sampleGames } from './prototypeData';
+import { demoAnswer, demoWords } from './prototypeData';
+import { openStorage } from './persistence';
+import { loadData, saveData, type RecordItem, type SavedData, type Storage } from './storage';
+import { useLobby } from './useLobby';
 import answers from './answers.json';
 import words from './words.json';
 
@@ -37,13 +40,6 @@ type Screen =
   | 'stats'
   | 'journalEntry';
 type Outcome = 'win' | 'loss' | 'draw';
-type RecordItem = {
-  mode: 'solo' | 'match';
-  outcome: Outcome;
-  guesses: Guess[];
-  answer: string;
-  date: string;
-};
 
 // Animated navigation button with green wipe fill from left to right
 function AnimatedNavButton({
@@ -138,14 +134,10 @@ export default function App() {
   const [current, setCurrent] = useState('');
   const [message, setMessage] = useState('');
   const [code, setCode] = useState('');
-  const [roomCode, setRoomCode] = useState('PLAY42');
-  const [opponent, setOpponent] = useState(false);
-  const [ready, setReady] = useState(false);
-  const [opponentReady, setOpponentReady] = useState(false);
+  const lobby = useLobby();
   const [seconds, setSeconds] = useState(300);
   const [outcome, setOutcome] = useState<Outcome>('win');
   const [lastSubmittedRow, setLastSubmittedRow] = useState<number | null>(null);
-  const [countdown, setCountdown] = useState<number | null>(null);
   const [soloPuzzle, setSoloPuzzle] = useState<{
     answer: string;
     dictionaryVersion: string;
@@ -153,20 +145,11 @@ export default function App() {
   const finishing = useRef(false);
   const answer = mode === 'solo' ? (soloPuzzle?.answer ?? '') : demoAnswer;
 
-  const [records, setRecords] = useState<RecordItem[]>(() =>
-    process.env.EXPO_PUBLIC_EMPTY_JOURNAL === '1'
-      ? []
-      : sampleGames.map(({ mode: sampleMode, words }) => ({
-          mode: sampleMode,
-          outcome: 'win',
-          guesses: words.map((word) => ({
-            word,
-            marks: evaluateGuess(word, demoAnswer),
-          })),
-          answer: demoAnswer,
-          date: new Date().toLocaleDateString(),
-        })),
-  );
+  const [records, setRecords] = useState<RecordItem[]>([]);
+  const storage = useRef<Storage | null>(null);
+  const savedData = useRef<SavedData | null>(null);
+  const [storageReady, setStorageReady] = useState(false);
+  const [storageError, setStorageError] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<RecordItem | null>(null);
   const [hasSolo, setHasSolo] = useState(false);
   const [soloSnapshot, setSoloSnapshot] = useState<{
@@ -174,10 +157,56 @@ export default function App() {
     current: string;
   }>({ guesses: [], current: '' });
 
+  function loadStorage() {
+    try {
+      const nextStorage = openStorage();
+      const data = loadData(nextStorage);
+      storage.current = nextStorage;
+      savedData.current = data;
+      setNickname(data.nickname);
+      setRecords(data.records);
+      setSoloPuzzle(data.activeSolo);
+      setHasSolo(data.activeSolo !== null);
+      if (data.activeSolo) {
+        setSoloSnapshot({ guesses: data.activeSolo.guesses, current: data.activeSolo.current });
+      }
+      setStorageError('');
+      setStorageReady(true);
+    } catch {
+      setStorageError('Could not load saved games. Check device storage and try again.');
+    }
+  }
+
+  useEffect(() => {
+    loadStorage();
+  }, []);
+
+  function persist(data: SavedData): boolean {
+    try {
+      if (!storage.current) throw new Error('Storage unavailable');
+      saveData(storage.current, data);
+      savedData.current = data;
+      setStorageError('');
+      return true;
+    } catch {
+      setStorageError('Could not save. Check device storage and try again.');
+      return false;
+    }
+  }
+
+  function saveSoloProgress(nextGuesses: Guess[], nextCurrent: string): boolean {
+    const data = savedData.current;
+    if (!data?.activeSolo) return false;
+    return persist({
+      ...data,
+      activeSolo: { ...data.activeSolo, guesses: nextGuesses, current: nextCurrent },
+    });
+  }
+
   function goBack() {
     if (finishing.current) return;
     setMessage('');
-    setCountdown(null);
+    if (screen === 'multiplayer' || screen === 'lobby') lobby.leave();
     if (screen === 'solo') {
       setSoloSnapshot({ guesses, current });
       setHasSolo(true);
@@ -215,102 +244,113 @@ export default function App() {
       finish('draw', guesses);
   }, [seconds, screen]);
 
-  // Cancel countdown immediately if either player becomes not ready
   useEffect(() => {
-    if (countdown !== null && (!ready || !opponentReady)) {
-      setCountdown(null);
-    }
-  }, [ready, opponentReady, countdown]);
-
-  // Match start 5-second countdown timer
-  useEffect(() => {
-    if (countdown === null) return;
-    if (countdown === 0) {
-      setCountdown(null);
-      startGame('match');
-      return;
-    }
-    const timer = setTimeout(() => {
-      setCountdown((c) => (c !== null ? c - 1 : null));
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [countdown]);
+    if (lobby.room && screen === 'multiplayer') setScreen('lobby');
+    else if (!lobby.room && screen === 'lobby') setScreen('multiplayer');
+  }, [lobby.room, screen]);
 
   function startGame(nextMode: 'solo' | 'match') {
     if (nextMode === 'solo') {
-      setSoloPuzzle({
+      const data = savedData.current;
+      if (!data) return;
+      const puzzle = {
         answer: answers[Math.floor(Math.random() * answers.length)],
         dictionaryVersion: soloDictionaryVersion,
-      });
+        guesses: [],
+        current: '',
+      };
+      if (!persist({ ...data, activeSolo: puzzle })) return;
+      setSoloPuzzle(puzzle);
+      setSoloSnapshot({ guesses: [], current: '' });
     }
     setMode(nextMode);
     setGuesses([]);
     setCurrent('');
     setMessage('');
     setSeconds(300);
-    setCountdown(null);
     setLastSubmittedRow(null);
     if (nextMode === 'solo') setHasSolo(true);
     setScreen(nextMode);
   }
 
-  function finish(result: Outcome, completedGuesses: Guess[]) {
-    finishing.current = false;
+  function finish(result: Outcome, completedGuesses: Guess[]): boolean {
+    const record: RecordItem = {
+      mode,
+      outcome: result,
+      guesses: completedGuesses,
+      answer,
+      date: new Date().toLocaleDateString(),
+    };
+    if (mode === 'solo') {
+      const data = savedData.current;
+      if (!data || !persist({ ...data, activeSolo: null, records: [record, ...data.records] })) {
+        finishing.current = false;
+        return false;
+      }
+      setHasSolo(false);
+    }
     setOutcome(result);
-    setRecords((previous) => [
-      {
-        mode,
-        outcome: result,
-        guesses: completedGuesses,
-        answer,
-        date: new Date().toLocaleDateString(),
-      },
-      ...previous,
-    ]);
-    if (mode === 'solo') setHasSolo(false);
-    setScreen('result');
+    setRecords((previous) => [record, ...previous]);
+    if (mode === 'solo') {
+      finishing.current = true;
+      setTimeout(() => {
+        finishing.current = false;
+        setScreen('result');
+      }, 1200);
+    } else {
+      finishing.current = false;
+      setScreen('result');
+    }
+    return true;
   }
 
   function onKey(key: string) {
     if (finishing.current) return;
     setMessage('');
-    if (guesses.length >= 6) {
+    const solo = mode === 'solo' ? savedData.current?.activeSolo : null;
+    const activeGuesses = solo?.guesses ?? guesses;
+    const activeCurrent = solo?.current ?? current;
+    if (activeGuesses.length >= 6) {
       setMessage('No attempts left. Your opponent is still playing.');
       return;
     }
-    if (key === 'DELETE') {
-      setCurrent((value) => value.slice(0, -1));
-      return;
-    }
     if (key !== 'ENTER') {
-      setCurrent((value) => (value.length < 5 ? value + key : value));
+      if (mode === 'match') {
+        setCurrent((value) => key === 'DELETE' ? value.slice(0, -1) : (value.length < 5 ? value + key : value));
+        return;
+      }
+      const nextCurrent = key === 'DELETE' ? activeCurrent.slice(0, -1) : (activeCurrent.length < 5 ? activeCurrent + key : activeCurrent);
+      if (nextCurrent !== activeCurrent && !saveSoloProgress(activeGuesses, nextCurrent)) return;
+      setCurrent(nextCurrent);
       return;
     }
-    if (current.length !== 5) {
+    if (activeCurrent.length !== 5) {
       setMessage('Enter all five letters first.');
       return;
     }
-    if (!(mode === 'solo' ? soloWords : demoWords).has(current)) {
+    if (!(mode === 'solo' ? soloWords : demoWords).has(activeCurrent)) {
       setMessage('Word not found. Try another word.');
       return;
     }
 
-    const nextIndex = guesses.length;
+    const nextIndex = activeGuesses.length;
     const next = [
-      ...guesses,
-      { word: current, marks: evaluateGuess(current, answer) },
+      ...activeGuesses,
+      { word: activeCurrent, marks: evaluateGuess(activeCurrent, answer) },
     ];
+    if (mode === 'solo') {
+      if (activeCurrent === answer || next.length === 6) {
+        if (!finish(activeCurrent === answer ? 'win' : 'loss', next)) return;
+      } else if (!saveSoloProgress(next, '')) return;
+    }
     setLastSubmittedRow(nextIndex);
     setGuesses(next);
     setCurrent('');
 
-    if (current === answer) {
+    if (mode === 'match' && current === answer) {
       finishing.current = true;
       setTimeout(() => finish('win', next), 1200);
-    } else if (next.length === 6 && mode === 'solo') {
-      finishing.current = true;
-      setTimeout(() => finish('loss', next), 1200);
-    } else if (next.length === 6) {
+    } else if (mode === 'match' && next.length === 6) {
       setMessage('No attempts left. Your opponent is still playing.');
     }
   }
@@ -349,32 +389,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [screen]);
 
-  function createRoom() {
-    setRoomCode('PLAY42');
-    setOpponent(false);
-    setOpponentReady(false);
-    setReady(false);
-    setCountdown(null);
-    setMessage('');
-    setScreen('lobby');
-  }
-
-  function joinRoom() {
-    if (code.trim().toUpperCase() === 'FULL42') {
-      setMessage('This room is full. Ask your friend for another code.');
+  function continueSolo() {
+    if (!hasSolo) {
+      startGame('solo');
       return;
     }
-    if (code.trim().toUpperCase() !== 'PLAY42') {
-      setMessage('Room not found. Check the code and try again.');
-      return;
-    }
-    setRoomCode('PLAY42');
-    setOpponent(true);
-    setOpponentReady(false);
-    setReady(false);
-    setCountdown(null);
-    setMessage('');
-    setScreen('lobby');
+    setGuesses(soloSnapshot.guesses);
+    setCurrent(soloSnapshot.current);
+    setMode('solo');
+    setLastSubmittedRow(null);
+    setScreen('solo');
   }
 
   function resetSolo() {
@@ -425,6 +449,21 @@ export default function App() {
         );
   const wins = records.filter((record) => record.outcome === 'win').length;
   const losses = records.filter((record) => record.outcome === 'loss').length;
+  const ownPlayer = lobby.room?.players.find((player) => player.id === lobby.playerId);
+  const otherPlayer = lobby.room?.players.find((player) => player.id !== lobby.playerId);
+
+  if (!storageReady) {
+    return (
+      <SafeAreaView style={s.safe}>
+        <View style={s.content}>
+          <Text accessibilityLiveRegion="polite" style={s.body}>
+            {storageError || 'Loading saved games…'}
+          </Text>
+          {!!storageError && <Button label="Try again" onPress={loadStorage} />}
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={s.safe}>
@@ -439,6 +478,9 @@ export default function App() {
           ]}
           keyboardShouldPersistTaps="handled"
         >
+          {!!storageError && (
+            <Text accessibilityLiveRegion="polite" style={s.error}>{storageError}</Text>
+          )}
           {screen === 'home' && (
             <>
               <View style={s.homeHero}>
@@ -485,15 +527,7 @@ export default function App() {
                 <View style={s.homeModes}>
                   <AnimatedNavButton
                     label={hasSolo ? 'Continue solo' : 'Play solo'}
-                    onPress={() =>
-                      hasSolo
-                        ? (setGuesses(soloSnapshot.guesses),
-                          setCurrent(soloSnapshot.current),
-                          setMode('solo'),
-                          setLastSubmittedRow(null),
-                          setScreen('solo'))
-                        : startGame('solo')
-                    }
+                    onPress={continueSolo}
                   />
                   <AnimatedNavButton
                     label="Play with a friend"
@@ -548,7 +582,10 @@ export default function App() {
                   label="Save nickname"
                   disabled={!nameInput.trim()}
                   onPress={() => {
-                    setNickname(nameInput.trim());
+                    const data = savedData.current;
+                    const nextNickname = nameInput.trim();
+                    if (!data || !persist({ ...data, nickname: nextNickname })) return;
+                    setNickname(nextNickname);
                     setScreen('home');
                   }}
                 />
@@ -560,11 +597,9 @@ export default function App() {
             <>
               <Header title="Play together" onBack={goBack} />
               <View style={s.content}>
-                <Text style={s.duelDetails}>
-                  Same target word · 5 minutes{'\n'}First to solve, or best
-                  guess score wins
-                </Text>
-                <Button label="Create a room" onPress={createRoom} />
+                <Text style={s.duelDetails}>Connect with a friend to try the live lobby. Matches are coming next.</Text>
+                <Button label="Create a room" disabled={lobby.pending} onPress={() => lobby.enter(nickname)} />
+                {lobby.pending && <Text accessibilityLiveRegion="polite" style={s.body}>Connecting…</Text>}
                 <View style={s.divider}>
                   <View style={s.dividerLine} />
                   <Text style={s.dividerText}>OR</Text>
@@ -576,7 +611,7 @@ export default function App() {
                   value={code}
                   onChangeText={(value) => {
                     setCode(value.toUpperCase());
-                    setMessage('');
+                    lobby.clearError();
                   }}
                   autoCapitalize="characters"
                   maxLength={6}
@@ -584,105 +619,62 @@ export default function App() {
                   placeholder="Enter room code"
                   placeholderTextColor={C.muted}
                 />
-                {!!message && (
-                  <Text accessibilityLiveRegion="polite" style={s.error}>
-                    {message}
-                  </Text>
+                {!!lobby.error && (
+                  <Text accessibilityLiveRegion="polite" style={s.error}>{lobby.error}</Text>
                 )}
-                <Button label="Join room" secondary onPress={joinRoom} />
+                <Button label="Join room" secondary disabled={lobby.pending} onPress={() => lobby.enter(nickname, code)} />
               </View>
             </>
           )}
 
-          {screen === 'lobby' && (
+          {screen === 'lobby' && lobby.room && (
             <>
               <Header title="Room" onBack={goBack} />
               <View style={s.content}>
                 <View style={s.roomCode}>
                   <Text style={s.roomCodeLabel}>ROOM CODE</Text>
-                  <Text
-                    accessibilityLabel={`Room code ${roomCode.split('').join(' ')}`}
-                    style={s.roomCodeText}
-                  >
-                    {roomCode}
+                  <Text accessibilityLabel={`Room code ${lobby.room.code.split('').join(' ')}`} style={s.roomCodeText}>
+                    {lobby.room.code}
                   </Text>
                 </View>
-                <Text style={s.sectionLabel}>
-                  PLAYERS · {opponent ? '2' : '1'} / 2
-                </Text>
+                <Text style={s.sectionLabel}>PLAYERS · {lobby.room.players.length} / 2</Text>
                 <View style={s.playerRow}>
                   <View style={s.avatar}>
-                    <Text style={s.avatarText}>
-                      {nickname.charAt(0).toUpperCase()}
-                    </Text>
+                    <Text style={s.avatarText}>{ownPlayer?.nickname.charAt(0).toUpperCase()}</Text>
                   </View>
                   <View style={s.modeCopy}>
-                    <Text style={s.playerName}>
-                      {nickname} <Text style={s.you}>(you)</Text>
-                    </Text>
+                    <Text style={s.playerName}>{ownPlayer?.nickname} <Text style={s.you}>(you)</Text></Text>
                   </View>
-                  <Text style={[s.readyTag, ready && s.readyTagOn]}>
-                    {ready ? 'READY' : 'NOT READY'}
+                  <Text style={[s.readyTag, ownPlayer?.ready && s.readyTagOn]}>
+                    {ownPlayer?.ready ? 'READY' : 'NOT READY'}
                   </Text>
                 </View>
                 <View style={s.playerRow}>
                   <View style={[s.avatar, s.avatarOther]}>
-                    <Text style={s.avatarText}>{opponent ? 'A' : '?'}</Text>
+                    <Text style={s.avatarText}>{otherPlayer?.nickname.charAt(0).toUpperCase() ?? '?'}</Text>
                   </View>
                   <View style={s.modeCopy}>
-                    <Text style={s.playerName}>
-                      {opponent ? 'Alex' : 'Waiting for a friend'}
-                    </Text>
+                    <Text style={s.playerName}>{otherPlayer?.nickname ?? 'Waiting for a friend'}</Text>
                   </View>
-                  {opponent && (
-                    <Text style={[s.readyTag, opponentReady && s.readyTagOn]}>
-                      {opponentReady ? 'READY' : 'NOT READY'}
+                  {otherPlayer && (
+                    <Text style={[s.readyTag, otherPlayer.ready && s.readyTagOn]}>
+                      {otherPlayer.ready ? 'READY' : 'NOT READY'}
                     </Text>
                   )}
                 </View>
+                {!!(lobby.error || lobby.room.notice) && (
+                  <Text accessibilityLiveRegion="polite" style={s.error}>{lobby.error || lobby.room.notice}</Text>
+                )}
+                {!!ownPlayer?.ready && !!otherPlayer?.ready && (
+                  <Text accessibilityLiveRegion="polite" style={s.body}>Both players are ready. Match coming next.</Text>
+                )}
                 <View style={s.lobbyActions}>
                   <Button
-                    label={ready ? 'Cancel ready' : 'I’m ready'}
-                    secondary={ready}
-                    onPress={() => {
-                      if (!ready) {
-                        setReady(true);
-                        if (opponent && opponentReady) {
-                          setCountdown(5);
-                        }
-                      } else {
-                        setReady(false);
-                        setCountdown(null);
-                      }
-                    }}
+                    label={ownPlayer?.ready ? 'Cancel ready' : 'I’m ready'}
+                    secondary={ownPlayer?.ready}
+                    disabled={lobby.pending || !ownPlayer || !otherPlayer}
+                    onPress={() => lobby.setReady(!ownPlayer?.ready)}
                   />
-                  {opponent && !opponentReady && (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        setOpponentReady(true);
-                        if (ready) {
-                          setCountdown(5);
-                        }
-                      }}
-                      style={s.demoButton}
-                    >
-                      <Text style={s.demoButtonText}>
-                        Simulate friend ready →
-                      </Text>
-                    </Pressable>
-                  )}
-                  {!opponent && (
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => setOpponent(true)}
-                      style={s.demoButton}
-                    >
-                      <Text style={s.demoButtonText}>
-                        Simulate a friend joining →
-                      </Text>
-                    </Pressable>
-                  )}
                 </View>
               </View>
             </>
@@ -856,8 +848,8 @@ export default function App() {
                   <View style={s.empty}>
                     <Text style={s.emptyTitle}>No games yet.</Text>
                     <Button
-                      label="Play solo"
-                      onPress={() => startGame('solo')}
+                      label={hasSolo ? 'Continue solo' : 'Play solo'}
+                      onPress={continueSolo}
                     />
                   </View>
                 )}
@@ -891,12 +883,6 @@ export default function App() {
             </>
           )}
         </ScrollView>
-        {countdown !== null && (
-          <View style={s.countdownOverlay}>
-            <Text style={s.countdownPhrase}>A match begins in ...</Text>
-            <Text style={s.countdownNumber}>{countdown}</Text>
-          </View>
-        )}
       </View>
     </SafeAreaView>
   );
