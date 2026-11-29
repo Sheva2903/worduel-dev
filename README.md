@@ -1,46 +1,53 @@
 # Worduel
 
-A Wordle-inspired mobile game with offline single-player and a real-time two-player lobby. Solo games use a bundled word list and randomly selected answers; multiplayer matches are not implemented yet.
+Worduel is a Wordle-inspired mobile game with offline solo play and a server-authoritative two-player duel. The Expo app currently uses a mock multiplayer lobby; the real duel is exercised by two scripted Socket.IO clients.
 
-- `apps/mobile` — Expo / React Native app
-- `apps/server` — Node.js / Socket.IO server
-- `packages/shared` — TypeScript types shared by the app and server
-- `docs` — project documentation
+The commands below use Windows PowerShell. Run them from the repository root.
 
-## Getting started
+## Mobile preview
 
-Install Node.js 24.3 or later within the Node 24 series and npm, then run from the repository root:
+Use Node.js 24 (24.3 or later) and npm:
 
-```sh
-npm install
+```powershell
+npm ci
 npm run mobile
 ```
 
-Scan the QR code with Expo Go on your phone, or press `a` for an Android emulator or `w` for a browser preview. The phone and computer normally need to be on the same network. Solo play does not require the server.
+Open the QR code in Expo Go, or press `a` for Android or `w` for web. No server is needed. Solo mode preserves your nickname, unfinished puzzle, and completed games on the device (SQLite on native, local storage on web). For the mock lobby, create a room or join with `DEMO42`. See the [prototype walkthrough](docs/prototype-walkthrough.md).
 
-Try `CRANE` or `SLATE` for feedback. Solo has a random answer for each new game. The nickname, active solo game (including partially entered letters), and completed solo journal are saved on the device and restored after restarting the app. Android and iOS use Expo SQLite; the browser preview uses local storage. Clearing app or browser storage removes this data.
+Both modes use the same versioned dictionary. Guess words come from the five-letter subset of the [Letterpress word list](https://github.com/lorenbrichter/Words/tree/f4976d6a6d34beb431dec8d4b443a138f4dc8bee) ([CC0 1.0](https://github.com/lorenbrichter/Words/blob/f4976d6a6d34beb431dec8d4b443a138f4dc8bee/LICENSE)); targets come from the [original Wordle answer list](https://gist.github.com/cfreshman/a03ef2cba789d8cf00c08f767e0fad7b/c46f451920d5cf6326d550fb2d6abb1642717852). Both lists are normalized to uppercase.
 
-The multiplayer lobby supports two real players. Run the server and configure its address as shown below. Both players can join a room and synchronize readiness; the match itself is not available yet.
+## Run the backend locally
 
-The solo guess list is the five-letter subset of the [Letterpress word list](https://github.com/lorenbrichter/Words/tree/f4976d6a6d34beb431dec8d4b443a138f4dc8bee), normalized to uppercase. It is distributed under [CC0 1.0](https://github.com/lorenbrichter/Words/blob/f4976d6a6d34beb431dec8d4b443a138f4dc8bee/LICENSE). Solo answers come from the [original Wordle answer list](https://gist.github.com/cfreshman/a03ef2cba789d8cf00c08f767e0fad7b/c46f451920d5cf6326d550fb2d6abb1642717852), also normalized to uppercase. The bundled dictionary version is `letterpress-f4976d6-cfreshman-c46f451-1`.
+Start Docker Desktop (or Docker Engine with Compose):
 
-See [Prototype walkthrough](docs/prototype-walkthrough.md) for sample games and steps to reach each screen.
+```powershell
+docker compose up -d --wait db
+$env:DATABASE_URL = 'postgresql://worduel:worduel@127.0.0.1:5433/worduel'
+npm run migrate --workspace @worduel/server
+npm run server
+```
 
-### Try the multiplayer lobby
+If port 5433 is occupied, set `$env:WORDUEL_POSTGRES_PORT` before starting Compose and update the port in `DATABASE_URL`. Compose preserves data between runs; `docker compose stop db` stops PostgreSQL without deleting it.
 
-1. Connect the laptop and both phones to the same Wi-Fi. Run `ipconfig` in PowerShell and find the laptop's Wi-Fi IPv4 address, for example `192.168.1.10`.
-2. In one terminal at the repository root, run `npm run server`. Leave it running.
-3. In another PowerShell terminal at the repository root, set the address below to your laptop's actual IP, then start Expo:
+The server binds to `127.0.0.1:3000` by default (`HOST` and `PORT` override these). `GET /health` checks the database connection. These credentials and the unencrypted HTTP service are for local development only. Run `npm run build:server` and `npm run start --workspace @worduel/server` for the compiled server.
 
-   ```powershell
-   $env:EXPO_PUBLIC_SERVER_URL = 'http://192.168.1.10:3000'
-   npm run mobile
-   ```
+### Backend contract and verification
 
-4. Open the project in Expo Go on both phones. Create a room on one phone and join using its code on the other. Both players can toggle readiness; a match cannot start yet.
+- `POST /guests` accepts `{ "nickname": "Ada" }` and returns a player ID and credential. `PATCH /guest` accepts the same body and requires `Authorization: Bearer <credential>`. Never put credentials in logs or use a nickname or room code as a credential.
+- Socket.IO uses WebSocket and `auth: { credential }`. A newer connection replaces the previous socket for the same player. See the [typed commands and snapshots](packages/shared/src/index.ts) and [UI fixtures](packages/shared/src/fixtures.ts). Use `state:get` with the match ID to recover a snapshot, and ignore updates older than the latest version shown. Reuse the same submission UUID for a retry of the same word.
+- Two connected Ready players start one duel with a common five-minute deadline. New guesses at or after the deadline are rejected. A participant requesting `state:get` at zero settles an unresolved duel by best-guess score; there is no background deadline worker yet. Final results remain queryable by the two participants after restart.
 
-The address is public app configuration, not a secret. Use your laptop's IP, not `localhost`, on phones; restart Expo after changing it. If a phone cannot connect, check the IP, server, Windows firewall, and whether the Wi-Fi permits devices to communicate. Rooms are kept in server memory and disappear when the server stops. The local connection is unencrypted, and room codes are not secure authentication; do not expose this demo server publicly.
+Run the automated checks in a separate PowerShell terminal; PostgreSQL must be running for the integration tests:
 
-The server listens on port 3000 by default (`PORT` overrides it); `GET /health` returns its status. Run `npm run test --workspace @worduel/server` for lobby integration tests, `npm run typecheck` for the workspaces, and `npm run build:server` to build the server.
+```powershell
+npm run typecheck
+npm run build:server
+npm run test --workspace @worduel/mobile
+$env:TEST_DATABASE_URL = 'postgresql://worduel:worduel@127.0.0.1:5433/worduel'
+npm run test --workspace @worduel/server
+```
 
-Expo SQLite stores solo data locally on Android and iOS. The report's architecture also specifies Neon PostgreSQL and SecureStore; those integrations will be added with the features that need them.
+PowerShell environment variables are scoped to the current terminal and its child processes. The server suite starts its own ephemeral HTTP server and isolates its data in a temporary PostgreSQL schema. It runs pure rules tests without a database, but skips the two-client integration scenarios unless `TEST_DATABASE_URL` is set.
+
+Not yet wired: the real mobile multiplayer adapter and SecureStore, disconnect grace/forfeits, automatic deadline and room cleanup, startup reconciliation of active rooms, history/statistics and solo upload, and hosted deployment.

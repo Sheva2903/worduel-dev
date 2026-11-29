@@ -1,105 +1,109 @@
 import { createServer } from 'node:http';
-import { randomInt } from 'node:crypto';
+import type { Pool } from 'pg';
 import { Server } from 'socket.io';
-import type { ClientToServerEvents, Lobby, LobbyPlayer, ServerToClientEvents } from '@worduel/shared';
+import type { ClientToServerEvents, Result, ServerToClientEvents, Snapshot } from '@worduel/shared';
+import { CommandError, createDuelService, type Actor } from './duel.js';
+import { authenticateGuest, handleGuestRequest } from './guest.js';
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function nicknameOf(value: unknown): string | null {
-  if (!isObject(value) || typeof value.nickname !== 'string') return null;
-  const nickname = value.nickname.trim();
-  return nickname.length > 0 && nickname.length <= 20 && !/[\u0000-\u001f\u007f]/.test(nickname) ? nickname : null;
-}
-
-export function createWorduelServer() {
-  const server = createServer((request, response) => {
-    if (request.method === 'GET' && request.url === '/health') {
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ status: 'ok' }));
-      return;
-    }
-    response.writeHead(404);
-    response.end();
-  });
-  const io = new Server<ClientToServerEvents, ServerToClientEvents>(server, {
-    transports: ['websocket'],
-    pingInterval: 5000,
-    pingTimeout: 10000,
-  });
-  const rooms = new Map<string, LobbyPlayer[]>();
-
-  function broadcast(code: string, notice?: string) {
-    const players = rooms.get(code);
-    if (!players) return;
-    const lobby: Lobby = { code, players, ...(notice ? { notice } : {}) };
-    for (const player of players) io.to(player.id).emit('room:update', lobby);
+function fields(input: unknown): Record<string, unknown> {
+  if (typeof input !== 'object' || !input || Array.isArray(input)) {
+    throw new CommandError('INVALID_INPUT', 'Expected an object.');
   }
+  return input as Record<string, unknown>;
+}
+
+function idOf(value: unknown): string {
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) throw new CommandError('INVALID_INPUT', 'Expected a UUID.');
+  return value.toLowerCase();
+}
+
+export function createWorduelServer(pool: Pool, options: { now?: () => number; pickTarget?: () => string } = {}) {
+  const server = createServer(async (request, response) => {
+    try {
+      if (request.method === 'GET' && request.url === '/health') {
+        await pool.query('SELECT 1');
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"status":"ok"}');
+      } else if (!await handleGuestRequest(pool, request, response)) {
+        response.writeHead(404).end();
+      }
+    } catch (error) {
+      console.error('HTTP request failed', error);
+      if (!response.headersSent) response.writeHead(503, { 'Content-Type': 'application/json' });
+      if (!response.writableEnded) response.end('{"code":"UNAVAILABLE","message":"Service temporarily unavailable."}');
+    }
+  });
+  const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, { playerId: string }>(server, {
+    transports: ['websocket'], pingInterval: 5000, pingTimeout: 10000, maxHttpBufferSize: 16 * 1024,
+  });
+  const currentSocket = new Map<string, string>();
+  const duel = createDuelService(pool, (id) => currentSocket.has(id), options.now, options.pickTarget);
+
+  io.use(async (socket, next) => {
+    try {
+      const guest = await authenticateGuest(pool, socket.handshake.auth?.credential);
+      if (!guest) return next(Object.assign(new Error('Invalid guest credential.'), { data: { code: 'UNAUTHORIZED' } }));
+      socket.data.playerId = guest.playerId;
+      next();
+    } catch (error) {
+      console.error('Socket authentication failed', error);
+      next(Object.assign(new Error('Service temporarily unavailable.'), { data: { code: 'UNAVAILABLE' } }));
+    }
+  });
 
   io.on('connection', (socket) => {
-    let roomCode: string | null = null;
+    const { playerId } = socket.data;
+    const previous = currentSocket.get(playerId);
+    currentSocket.set(playerId, socket.id);
+    if (previous) io.sockets.sockets.get(previous)?.disconnect(true);
+    const actor: Actor = { playerId, isCurrent: () => currentSocket.get(playerId) === socket.id };
+    socket.on('disconnect', () => { if (actor.isCurrent()) currentSocket.delete(playerId); });
 
-    socket.on('room:create', (input, reply) => {
+    async function respond<T>(reply: (result: Result<T>) => void, action: () => Promise<{
+      data: T; updates: { playerId: string; snapshot: Snapshot }[];
+    }>) {
       if (typeof reply !== 'function') return;
-      const nickname = nicknameOf(input);
-      if (!nickname) return reply({ ok: false, error: 'Enter a nickname of up to 20 characters.' });
-      if (roomCode) return reply({ ok: false, error: 'Leave your current room first.' });
-      let code: string;
-      do code = randomInt(36 ** 6).toString(36).toUpperCase().padStart(6, '0');
-      while (rooms.has(code));
-      const players = [{ id: socket.id, nickname, ready: false }];
-      rooms.set(code, players);
-      roomCode = code;
-      reply({ ok: true, lobby: { code, players } });
-    });
-
-    socket.on('room:join', (input, reply) => {
-      if (typeof reply !== 'function') return;
-      const nickname = nicknameOf(input);
-      if (!nickname) return reply({ ok: false, error: 'Enter a nickname of up to 20 characters.' });
-      if (roomCode) return reply({ ok: false, error: 'Leave your current room first.' });
-      if (!isObject(input) || typeof input.code !== 'string' || !/^[A-Z0-9]{6}$/.test(input.code.trim().toUpperCase())) {
-        return reply({ ok: false, error: 'Enter a six-character room code.' });
+      try {
+        if (!actor.isCurrent()) throw new CommandError('UNAUTHORIZED', 'This connection was replaced.');
+        const { data, updates } = await action();
+        if (actor.isCurrent()) reply({ ok: true, data });
+        for (const update of updates) {
+          const target = currentSocket.get(update.playerId);
+          if (target) io.to(target).emit('state:update', update.snapshot);
+        }
+      } catch (error) {
+        if (error instanceof CommandError) reply({ ok: false, code: error.code, message: error.message });
+        else {
+          console.error('Socket command failed', error);
+          reply({ ok: false, code: 'UNAVAILABLE', message: 'Service temporarily unavailable.' });
+        }
       }
-      const code = input.code.trim().toUpperCase();
-      const players = rooms.get(code);
-      if (!players) return reply({ ok: false, error: 'Room not found. Check the code and try again.' });
-      if (players.length >= 2) return reply({ ok: false, error: 'This room is full.' });
-      players.forEach((player) => { player.ready = false; });
-      players.push({ id: socket.id, nickname, ready: false });
-      roomCode = code;
-      reply({ ok: true, lobby: { code, players } });
-      broadcast(code);
-    });
+    }
 
-    socket.on('room:ready', (input, reply) => {
-      if (typeof reply !== 'function') return;
-      if (!isObject(input) || typeof input.ready !== 'boolean') {
-        return reply({ ok: false, error: 'Invalid ready status.' });
-      }
-      const players = roomCode ? rooms.get(roomCode) : undefined;
-      const player = players?.find((member) => member.id === socket.id);
-      if (!players || !player || !roomCode) return reply({ ok: false, error: 'You are not in a room.' });
-      if (players.length !== 2) return reply({ ok: false, error: 'Wait for another player to join.' });
-      player.ready = input.ready;
-      reply({ ok: true });
-      broadcast(roomCode);
-    });
-
-    socket.on('disconnect', () => {
-      if (!roomCode) return;
-      const players = rooms.get(roomCode);
-      if (!players) return;
-      const remaining = players.filter((player) => player.id !== socket.id);
-      if (remaining.length === 0) {
-        rooms.delete(roomCode);
-        return;
-      }
-      remaining.forEach((player) => { player.ready = false; });
-      rooms.set(roomCode, remaining);
-      broadcast(roomCode, 'The other player left. Waiting for a friend.');
-    });
+    socket.on('room:create', (reply) => respond(reply, () => duel.createRoom(actor)));
+    socket.on('room:join', (input, reply) => respond(reply, () => {
+      const { code } = fields(input);
+      const normalized = typeof code === 'string' ? code.trim().toUpperCase() : '';
+      if (!/^[A-Z0-9]{6}$/.test(normalized)) throw new CommandError('INVALID_INPUT', 'Enter a six-character room code.');
+      return duel.joinRoom(actor, normalized);
+    }));
+    socket.on('room:ready', (input, reply) => respond(reply, () => {
+      const { roomId, ready } = fields(input);
+      if (typeof ready !== 'boolean') throw new CommandError('INVALID_INPUT', 'Expected a Ready boolean.');
+      return duel.setReady(actor, idOf(roomId), ready);
+    }));
+    socket.on('room:leave', (input, reply) => respond(reply, () => duel.leaveRoom(actor, idOf(fields(input).roomId))));
+    socket.on('match:guess', (input, reply) => respond(reply, () => {
+      const { matchId, submissionId, word } = fields(input);
+      if (typeof word !== 'string' || word.length > 32) throw new CommandError('INVALID_GUESS', 'Enter a five-letter dictionary word.');
+      return duel.submitGuess(actor, idOf(matchId), idOf(submissionId), word);
+    }));
+    socket.on('state:get', (input, reply) => respond(reply, () => {
+      const { roomId, matchId } = fields(input);
+      if ((roomId === undefined) === (matchId === undefined)) throw new CommandError('INVALID_INPUT', 'Specify one room or match ID.');
+      return duel.getState(actor, roomId !== undefined ? { roomId: idOf(roomId) } : { matchId: idOf(matchId) });
+    }));
   });
   return { server, io };
 }

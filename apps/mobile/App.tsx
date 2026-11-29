@@ -23,11 +23,7 @@ import { demoAnswer, demoWords } from './prototypeData';
 import { openStorage } from './persistence';
 import { loadData, saveData, type RecordItem, type SavedData, type Storage } from './storage';
 import { useLobby } from './useLobby';
-import answers from './answers.json';
-import words from './words.json';
-
-const soloWords = new Set(words);
-const soloDictionaryVersion = 'letterpress-f4976d6-cfreshman-c46f451-1';
+import { answers, validWords as soloWords, dictionaryVersion as soloDictionaryVersion } from '@worduel/shared/dictionary';
 
 type Screen =
   | 'home'
@@ -597,7 +593,7 @@ export default function App() {
             <>
               <Header title="Play together" onBack={goBack} />
               <View style={s.content}>
-                <Text style={s.duelDetails}>Connect with a friend to try the live lobby. Matches are coming next.</Text>
+                <Text style={s.duelDetails}>Preview the lobby with a simulated friend. Use DEMO42 to join.</Text>
                 <Button label="Create a room" disabled={lobby.pending} onPress={() => lobby.enter(nickname)} />
                 {lobby.pending && <Text accessibilityLiveRegion="polite" style={s.body}>Connecting…</Text>}
                 <View style={s.divider}>
@@ -666,7 +662,7 @@ export default function App() {
                   <Text accessibilityLiveRegion="polite" style={s.error}>{lobby.error || lobby.room.notice}</Text>
                 )}
                 {!!ownPlayer?.ready && !!otherPlayer?.ready && (
-                  <Text accessibilityLiveRegion="polite" style={s.body}>Both players are ready. Match coming next.</Text>
+                  <Text accessibilityLiveRegion="polite" style={s.body}>Both players are ready. This preview ends at the lobby.</Text>
                 )}
                 <View style={s.lobbyActions}>
                   <Button

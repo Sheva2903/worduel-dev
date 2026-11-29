@@ -23,6 +23,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "pretest": "npm run build --workspace @worduel/shared",
     "test": "node --experimental-strip-types --test game.test.mjs storage.test.mjs",
     "typecheck": "tsc --noEmit"
   },

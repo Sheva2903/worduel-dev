@@ -3,7 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "types": "src/index.ts",
-  "exports": { ".": { "types": "./src/index.ts" } },
-  "scripts": { "typecheck": "tsc --noEmit" },
+  "exports": {
+    ".": { "types": "./src/index.ts" },
+    "./game": { "types": "./src/game.ts", "react-native": "./src/game.ts", "browser": "./src/game.ts", "default": "./dist/game.js" },
+    "./dictionary": { "types": "./src/dictionary.ts", "react-native": "./src/dictionary.ts", "browser": "./src/dictionary.ts", "default": "./dist/dictionary.js" },
+    "./fixtures": { "types": "./src/fixtures.ts", "react-native": "./src/fixtures.ts", "browser": "./src/fixtures.ts", "default": "./dist/fixtures.js" }
+  },
+  "scripts": { "build": "tsc", "typecheck": "tsc --noEmit" },
   "devDependencies": { "typescript": "~6.0.3" }
 }

@@ -1,16 +1,36 @@
-export type TileColor = 'green' | 'yellow' | 'gray';
+export type { Guess, Mark } from './game.js';
+import type { Guess, Mark } from './game.js';
 
-export type LobbyPlayer = { id: string; nickname: string; ready: boolean };
-export type Lobby = { code: string; players: LobbyPlayer[]; notice?: string };
-export type LobbyResult = { ok: true; lobby: Lobby } | { ok: false; error: string };
-export type ActionResult = { ok: true } | { ok: false; error: string };
+export type LobbyPlayer = { id: string; nickname: string; connected: boolean; ready: boolean; role: 'host' | 'guest' };
+type RoomState = { roomId: string; version: number };
+export type Lobby = RoomState & { phase: 'lobby'; code: string; players: LobbyPlayer[]; notice?: string };
+export type ClosedLobby = RoomState & { phase: 'closed'; reason: 'host_left' };
+export type ActiveMatch = RoomState & {
+  phase: 'active'; matchId: string; serverTime: string; deadline: string;
+  guesses: Guess[]; opponent: { nickname: string; connected: boolean; feedback: Mark[][] };
+};
+export type MatchResult = RoomState & {
+  phase: 'completed'; matchId: string; completedAt: string; reason: 'solved' | 'exhausted' | 'deadline';
+  outcome: 'win' | 'loss' | 'draw';
+};
+export type Snapshot = Lobby | ClosedLobby | ActiveMatch | MatchResult;
+export type ErrorCode = 'UNAUTHORIZED' | 'FORBIDDEN' | 'NOT_FOUND' | 'ROOM_FULL' | 'ALREADY_IN_MATCH' |
+  'INVALID_INPUT' | 'INVALID_GUESS' | 'NO_ATTEMPTS' | 'INVALID_STATE' | 'MATCH_ENDED' | 'ID_CONFLICT' | 'UNAVAILABLE';
+export type Result<T> = { ok: true; data: T } | { ok: false; code: ErrorCode; message: string };
+export type GuessResult = { guess: Guess; state: ActiveMatch | MatchResult };
+export type Guest = { playerId: string; nickname: string };
+export type GuestSession = Guest & { credential: string };
 
+type Reply<T> = (result: Result<T>) => void;
 export interface ClientToServerEvents {
-  'room:create': (input: { nickname: string }, reply: (result: LobbyResult) => void) => void;
-  'room:join': (input: { nickname: string; code: string }, reply: (result: LobbyResult) => void) => void;
-  'room:ready': (input: { ready: boolean }, reply: (result: ActionResult) => void) => void;
+  'room:create': (reply: Reply<Lobby>) => void;
+  'room:join': (input: { code: string }, reply: Reply<Lobby>) => void;
+  'room:ready': (input: { roomId: string; ready: boolean }, reply: Reply<Lobby | ActiveMatch>) => void;
+  'room:leave': (input: { roomId: string }, reply: Reply<null>) => void;
+  'match:guess': (input: { matchId: string; submissionId: string; word: string }, reply: Reply<GuessResult>) => void;
+  'state:get': (input: { roomId: string; matchId?: never } | { matchId: string; roomId?: never }, reply: Reply<Snapshot>) => void;
 }
 
 export interface ServerToClientEvents {
-  'room:update': (lobby: Lobby) => void;
+  'state:update': (snapshot: Snapshot) => void;
 }
