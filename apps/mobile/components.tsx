@@ -43,19 +43,19 @@ export function Header({
   rightAction,
 }: {
   title: string;
-  onBack: () => void;
+  onBack?: () => void;
   rightAction?: React.ReactNode;
 }) {
   return (
     <View style={s.header}>
-      <Pressable
+      {onBack ? <Pressable
         accessibilityRole="button"
         accessibilityLabel="Go back"
         onPress={onBack}
         style={({ pressed }) => [s.back, pressed && s.backPressed]}
       >
         <Text style={s.backText}>‹</Text>
-      </Pressable>
+      </Pressable> : <View style={s.headerSpacer} />}
       <Text style={s.headerTitle}>{title}</Text>
       <View style={s.headerSpacer}>{rightAction || null}</View>
     </View>

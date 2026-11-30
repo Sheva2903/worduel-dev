@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
 import { readdir, readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { DUEL_DURATION_MS } from '@worduel/shared/game';
 import { Pool } from 'pg';
@@ -38,7 +39,7 @@ test('PostgreSQL-backed guest and duel APIs', {
   const sockets = new Set();
   let now = startTime;
   let pool;
-  let io;
+  let close;
   let url;
 
   async function start(migrate = false) {
@@ -49,20 +50,20 @@ test('PostgreSQL-backed guest and duel APIs', {
       assert.ok(files.length, 'Expected SQL migrations');
       for (const file of files) await pool.query(await readFile(new URL(file, directory), 'utf8'));
     }
-    const app = createWorduelServer(pool, { now: () => now, pickTarget: () => target });
-    io = app.io;
+    const app = await createWorduelServer(pool, { now: () => now, pickTarget: () => target });
+    close = app.close;
     app.server.listen(0, '127.0.0.1');
     await waitFor(app.server, 'listening');
     url = `http://127.0.0.1:${app.server.address().port}`;
   }
 
   async function stop() {
-    sockets.forEach((socket) => socket.disconnect());
-    sockets.clear();
     try {
-      await io?.close();
+      await close?.();
     } finally {
-      io = undefined;
+      sockets.forEach((socket) => socket.disconnect());
+      sockets.clear();
+      close = undefined;
       const closingPool = pool;
       pool = undefined;
       await closingPool?.end();
@@ -101,7 +102,7 @@ test('PostgreSQL-backed guest and duel APIs', {
     return { socket, payload };
   }
 
-  async function pair() {
+  async function pairLobby() {
     const [ada, bo] = await Promise.all([createGuest('Ada'), createGuest('Bo')]);
     const [{ socket: first }, { socket: second }] = await Promise.all([
       openSocket(ada.credential), openSocket(bo.credential),
@@ -113,7 +114,11 @@ test('PostgreSQL-backed guest and duel APIs', {
     const joined = success(await send(second, 'room:join', { code: ` ${code.toLowerCase()} ` }));
     assert.equal(joined.roomId, roomId);
     assert.deepEqual(joined.players.map(({ id, role }) => [id, role]), [[ada.playerId, 'host'], [bo.playerId, 'guest']]);
+    return { ada, bo, first, second, roomId, code };
+  }
 
+  async function pair() {
+    const { ada, bo, first, second, roomId } = await pairLobby();
     const ready = { roomId, ready: true };
     const [firstView, secondView, ...replies] = await Promise.all([
       stateUpdate(first, (state) => state.phase === 'active'), stateUpdate(second, (state) => state.phase === 'active'),
@@ -127,6 +132,16 @@ test('PostgreSQL-backed guest and duel APIs', {
     assert.equal(deadline, new Date(now + DUEL_DURATION_MS).toISOString());
     assert.deepEqual((await pool.query('SELECT id FROM matches WHERE room_id = $1', [roomId])).rows, [{ id: matchId }]);
     return { ada, bo, first, second, roomId, matchId, deadline };
+  }
+
+  async function waitForDisconnect(player, at) {
+    const timeout = AbortSignal.timeout(2000);
+    while (!timeout.aborted) {
+      const { rows: [seat] } = await pool.query('SELECT disconnected_at FROM room_seats WHERE guest_id = $1', [player.playerId]);
+      if (seat?.disconnected_at?.getTime() === at) return;
+      await delay(10, undefined, { signal: timeout });
+    }
+    assert.fail('The server did not record the disconnect.');
   }
 
   try {
@@ -194,6 +209,10 @@ test('PostgreSQL-backed guest and duel APIs', {
       failure(await send(replacement, 'match:guess', { ...guess, word: target }), 'ID_CONFLICT');
 
       await restart();
+      const { rows: [savedResult] } = await pool.query('SELECT outcome, finished_at FROM matches WHERE id = $1', [matchId]);
+      assert.equal(savedResult.outcome, 'deadline');
+      assert.equal(savedResult.finished_at.toISOString(), deadline);
+      assert.equal((await pool.query('SELECT 1 FROM room_seats WHERE room_id = $1', [roomId])).rowCount, 0);
       const { socket: reconnected } = await openSocket(ada.credential);
       assert.deepEqual(success(await send(reconnected, 'match:guess', guess)), accepted);
       failure(await send(reconnected, 'match:guess', { ...guess, word: target }), 'ID_CONFLICT');
@@ -202,6 +221,22 @@ test('PostgreSQL-backed guest and duel APIs', {
       assert.equal(result.reason, 'deadline');
       assert.equal(result.outcome, 'win');
       assert.deepEqual(success(await send(reconnected, 'match:guess', guess)), accepted);
+    });
+
+    await t.test('a recovered deadline pushes a result without a state request and releases offline seats', async () => {
+      now = startTime;
+      const { ada, bo, roomId, matchId, deadline } = await pair();
+      now = Date.parse(deadline) - 1000;
+      await restart();
+      const { socket: host } = await openSocket(ada.credential);
+      const result = stateUpdate(host, (state) => state.phase === 'completed');
+      now = Date.parse(deadline);
+      const { version, ...completed } = await result;
+      assert.ok(version > 4);
+      assert.deepEqual(completed, { phase: 'completed', roomId, matchId, completedAt: deadline, reason: 'deadline', outcome: 'draw' });
+      const { socket: guest } = await openSocket(bo.credential);
+      assert.equal(success(await send(guest, 'room:create')).phase, 'lobby');
+      assert.equal(success(await send(guest, 'state:get', { matchId })).phase, 'completed');
     });
 
     await t.test('each player has six attempts and exhaustion scores the best individual rows', async () => {
@@ -216,6 +251,105 @@ test('PostgreSQL-backed guest and duel APIs', {
       assert.equal(result.reason, 'exhausted');
       assert.equal(result.outcome, 'win');
       assert.equal(success(await send(first, 'state:get', { matchId })).outcome, 'loss');
+    });
+
+    await t.test('reconnect restores the board, and recorded grace survives restart before a forfeit', async () => {
+      now = startTime;
+      const { ada, bo, first, second, matchId } = await pair();
+      const guess = { matchId, submissionId: randomUUID(), word: 'CRANE' };
+      const accepted = success(await send(first, 'match:guess', guess)).guess;
+      const away = stateUpdate(second, (state) => state.phase === 'active' && !state.opponent.connected);
+      first.disconnect();
+      const { version } = await away;
+      now += 10_000;
+      const back = stateUpdate(second, (state) => state.phase === 'active' && state.opponent.connected);
+      const { socket: host } = await openSocket(ada.credential);
+      assert.ok((await back).version > version);
+      assert.deepEqual(success(await send(host, 'state:get', { matchId })).guesses, [accepted]);
+
+      host.disconnect();
+      await waitForDisconnect(ada, now);
+      now += 5_000;
+      await restart();
+      const { socket: guest } = await openSocket(bo.credential);
+      assert.equal(success(await send(guest, 'state:get', { matchId })).phase, 'active');
+      now = startTime + 40_000;
+      const result = success(await send(guest, 'state:get', { matchId }));
+      assert.equal(result.reason, 'forfeit');
+      assert.equal(result.outcome, 'win');
+      assert.equal(result.completedAt, new Date(now).toISOString());
+    });
+
+    await t.test('staggered disconnects block expired players, then forfeit or finish without a winner', async () => {
+      for (const returns of [true, false]) {
+        now = startTime;
+        const { ada, bo, first, second, matchId } = await pair();
+        first.disconnect();
+        await waitForDisconnect(ada, now);
+        now += 10_000;
+        second.disconnect();
+        await waitForDisconnect(bo, now);
+        now = startTime + 30_000;
+        const { socket: host } = await openSocket(ada.credential);
+        failure(await send(host, 'state:get', { matchId }), 'RECONNECT_EXPIRED');
+        failure(await send(host, 'match:guess', { matchId, word: target, submissionId: randomUUID() }), 'RECONNECT_EXPIRED');
+        now = startTime + (returns ? 35_000 : 40_000);
+        const { socket: guest } = await openSocket(bo.credential);
+        const result = success(await send(guest, 'state:get', { matchId }));
+        assert.equal(result.reason, returns ? 'forfeit' : 'abandoned');
+        assert.equal(result.outcome, returns ? 'win' : 'no_winner');
+        assert.equal(result.completedAt, new Date(now).toISOString());
+      }
+    });
+
+    await t.test('the match deadline wins a tie with grace expiry', async () => {
+      now = startTime;
+      const { ada, first, second, matchId, deadline } = await pair();
+      now = Date.parse(deadline) - 30_000;
+      first.disconnect();
+      await waitForDisconnect(ada, now);
+      now = Date.parse(deadline);
+      const result = success(await send(second, 'state:get', { matchId }));
+      assert.equal(result.reason, 'deadline');
+      assert.equal(result.outcome, 'draw');
+    });
+
+    await t.test('lobby grace expiry frees a guest seat and closes a lobby whose host stays offline', async () => {
+      now = startTime;
+      const { ada, bo, first, second, roomId, code } = await pairLobby();
+      second.disconnect();
+      await waitForDisconnect(bo, now);
+      now += 30_000;
+      const emptySeat = stateUpdate(first, (state) => state.phase === 'lobby' && state.players.length === 1);
+      const { socket: guest } = await openSocket(bo.credential);
+      await emptySeat;
+      assert.equal(success(await send(guest, 'room:join', { code })).players.length, 2);
+
+      first.disconnect();
+      await waitForDisconnect(ada, now);
+      now += 30_000;
+      const closure = stateUpdate(guest, (state) => state.phase === 'closed');
+      const { socket: host } = await openSocket(ada.credential);
+      failure(await send(host, 'state:get', { roomId }), 'NOT_FOUND');
+      assert.equal((await closure).reason, 'host_disconnected');
+      assert.equal(success(await send(guest, 'room:create')).phase, 'lobby');
+    });
+
+    await t.test('a Ready lobby starts only after both players reconnect after restart', async () => {
+      now = startTime;
+      const { ada, bo, first, second, roomId } = await pairLobby();
+      assert.equal(success(await send(first, 'room:ready', { roomId, ready: true })).phase, 'lobby');
+      first.disconnect();
+      await waitForDisconnect(ada, now);
+      assert.equal(success(await send(second, 'room:ready', { roomId, ready: true })).phase, 'lobby');
+      now += 5000;
+      await restart();
+      const { socket: host } = await openSocket(ada.credential);
+      const waiting = success(await send(host, 'state:get', { roomId }));
+      assert.deepEqual(waiting.players.map(({ ready, connected }) => [ready, connected]), [[true, true], [true, false]]);
+      const started = stateUpdate(host, (state) => state.phase === 'active');
+      const { socket: guest } = await openSocket(bo.credential);
+      assert.equal(success(await send(guest, 'state:get', { roomId })).matchId, (await started).matchId);
     });
 
     await t.test('simultaneous correct answers produce one winner and persist across restart', async () => {

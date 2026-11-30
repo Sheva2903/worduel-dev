@@ -23,6 +23,7 @@ import { demoAnswer, demoWords } from './prototypeData';
 import { openStorage } from './persistence';
 import { loadData, saveData, type RecordItem, type SavedData, type Storage } from './storage';
 import { useLobby } from './useLobby';
+import { LiveDuel } from './LiveDuel';
 import { answers, validWords as soloWords, dictionaryVersion as soloDictionaryVersion } from '@worduel/shared/dictionary';
 
 type Screen =
@@ -32,6 +33,7 @@ type Screen =
   | 'multiplayer'
   | 'lobby'
   | 'match'
+  | 'liveDuel'
   | 'result'
   | 'stats'
   | 'journalEntry';
@@ -200,8 +202,20 @@ export default function App() {
   }
 
   function goBack() {
+    if (lobby.pending) return;
     if (finishing.current) return;
+    if (screen === 'liveDuel') {
+      if (lobby.duel?.phase === 'completed') {
+        lobby.dismissDuel();
+        setScreen('home');
+      }
+      return;
+    }
     setMessage('');
+    if (screen === 'lobby' && lobby.live && lobby.room) {
+      lobby.leave();
+      return;
+    }
     if (screen === 'multiplayer' || screen === 'lobby') lobby.leave();
     if (screen === 'solo') {
       setSoloSnapshot({ guesses, current });
@@ -241,9 +255,11 @@ export default function App() {
   }, [seconds, screen]);
 
   useEffect(() => {
-    if (lobby.room && screen === 'multiplayer') setScreen('lobby');
+    if (lobby.duel && (screen === 'lobby' || screen === 'multiplayer')) setScreen('liveDuel');
+    else if (lobby.room && screen === 'multiplayer') setScreen('lobby');
     else if (!lobby.room && screen === 'lobby') setScreen('multiplayer');
-  }, [lobby.room, screen]);
+    else if (!lobby.duel && screen === 'liveDuel') setScreen('multiplayer');
+  }, [lobby.duel, lobby.room, screen]);
 
   function startGame(nextMode: 'solo' | 'match') {
     if (nextMode === 'solo') {
@@ -426,7 +442,7 @@ export default function App() {
     : [];
   const isGame = screen === 'solo' || screen === 'match';
   const tileSize =
-    screen === 'match'
+    screen === 'match' || screen === 'liveDuel'
       ? Math.max(
           30,
           Math.min(
@@ -468,8 +484,8 @@ export default function App() {
         <ScrollView
           contentContainerStyle={[
             s.page,
-            isGame && s.gamePage,
-            screen === 'match' && s.matchPage,
+            (isGame || lobby.duel?.phase === 'active') && s.gamePage,
+            (screen === 'match' || (screen === 'liveDuel' && lobby.duel?.phase === 'active')) && s.matchPage,
             screen === 'home' && s.homePage,
           ]}
           keyboardShouldPersistTaps="handled"
@@ -593,9 +609,11 @@ export default function App() {
             <>
               <Header title="Play together" onBack={goBack} />
               <View style={s.content}>
-                <Text style={s.duelDetails}>Preview the lobby with a simulated friend. Use DEMO42 to join.</Text>
+                <Text style={s.duelDetails}>
+                  {lobby.live ? 'Create a live room and share its code with a friend.' : 'Preview the lobby with a simulated friend. Use DEMO42 to join.'}
+                </Text>
                 <Button label="Create a room" disabled={lobby.pending} onPress={() => lobby.enter(nickname)} />
-                {lobby.pending && <Text accessibilityLiveRegion="polite" style={s.body}>Connecting…</Text>}
+                {lobby.pending && <Text accessibilityLiveRegion="polite" style={s.body}>{lobby.pendingMessage}</Text>}
                 <View style={s.divider}>
                   <View style={s.dividerLine} />
                   <Text style={s.dividerText}>OR</Text>
@@ -654,26 +672,44 @@ export default function App() {
                   </View>
                   {otherPlayer && (
                     <Text style={[s.readyTag, otherPlayer.ready && s.readyTagOn]}>
-                      {otherPlayer.ready ? 'READY' : 'NOT READY'}
+                      {!otherPlayer.connected ? 'RECONNECTING' : otherPlayer.ready ? 'READY' : 'NOT READY'}
                     </Text>
                   )}
                 </View>
                 {!!(lobby.error || lobby.room.notice) && (
                   <Text accessibilityLiveRegion="polite" style={s.error}>{lobby.error || lobby.room.notice}</Text>
                 )}
-                {!!ownPlayer?.ready && !!otherPlayer?.ready && (
+                {!lobby.live && !!ownPlayer?.ready && !!otherPlayer?.ready && (
                   <Text accessibilityLiveRegion="polite" style={s.body}>Both players are ready. This preview ends at the lobby.</Text>
                 )}
                 <View style={s.lobbyActions}>
                   <Button
                     label={ownPlayer?.ready ? 'Cancel ready' : 'I’m ready'}
                     secondary={ownPlayer?.ready}
-                    disabled={lobby.pending || !ownPlayer || !otherPlayer}
+                    disabled={lobby.pending || lobby.restoring || !ownPlayer || !otherPlayer}
                     onPress={() => lobby.setReady(!ownPlayer?.ready)}
                   />
+                  {lobby.pending && <Text accessibilityLiveRegion="polite" style={s.body}>{lobby.pendingMessage}</Text>}
                 </View>
               </View>
             </>
+          )}
+
+          {screen === 'liveDuel' && lobby.duel && (
+            <LiveDuel
+              key={lobby.duel.matchId}
+              state={lobby.duel}
+              deadline={lobby.localDeadline}
+              tileSize={tileSize}
+              pending={lobby.pending}
+              restoring={lobby.restoring}
+              pendingMessage={lobby.pendingMessage}
+              error={lobby.error}
+              clearError={lobby.clearError}
+              onSubmit={lobby.submitGuess}
+              onRefresh={lobby.refreshDuel}
+              onDone={goBack}
+            />
           )}
 
           {isGame && (

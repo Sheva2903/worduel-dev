@@ -1,8 +1,9 @@
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { Server } from 'socket.io';
-import type { ClientToServerEvents, Result, ServerToClientEvents, Snapshot } from '@worduel/shared';
-import { CommandError, createDuelService, type Actor } from './duel.js';
+import type { ClientToServerEvents, Result, ServerToClientEvents } from '@worduel/shared';
+import { CommandError, createDuelService, type Actor, type RoomWork, type Update } from './duel.js';
 import { authenticateGuest, handleGuestRequest } from './guest.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,7 +20,17 @@ function idOf(value: unknown): string {
   return value.toLowerCase();
 }
 
-export function createWorduelServer(pool: Pool, options: { now?: () => number; pickTarget?: () => string } = {}) {
+export async function createWorduelServer(pool: Pool, { now = Date.now, pickTarget }: { now?: () => number; pickTarget?: () => string } = {}) {
+  const currentSocket = new Map<string, string>();
+  const duel = createDuelService(pool, (id) => currentSocket.has(id), now, pickTarget);
+  const recoveryTime = now();
+  const { rows: occupied } = await pool.query<{ room_id: string }>('SELECT DISTINCT room_id FROM room_seats');
+  const recovered: { roomId: string; next: number }[] = [];
+  for (const { room_id } of occupied) {
+    const { next } = await duel.reconcileRoom(room_id, recoveryTime);
+    if (next !== null) recovered.push({ roomId: room_id, next });
+  }
+
   const server = createServer(async (request, response) => {
     try {
       if (request.method === 'GET' && request.url === '/health') {
@@ -37,8 +48,73 @@ export function createWorduelServer(pool: Pool, options: { now?: () => number; p
   const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, { playerId: string }>(server, {
     transports: ['websocket'], pingInterval: 5000, pingTimeout: 10000, maxHttpBufferSize: 16 * 1024,
   });
-  const currentSocket = new Map<string, string>();
-  const duel = createDuelService(pool, (id) => currentSocket.has(id), options.now, options.pickTarget);
+  const timers = new Map<string, { timer: NodeJS.Timeout; at: number }>();
+  const presence = new Map<string, Promise<void>>();
+  let closing = false;
+
+  function publish(updates: Update[]) {
+    for (const { playerId, snapshot } of updates) {
+      if (snapshot.phase === 'completed') {
+        clearTimeout(timers.get(snapshot.roomId)?.timer);
+        timers.delete(snapshot.roomId);
+      }
+      const target = currentSocket.get(playerId);
+      if (target) io.to(target).emit('state:update', snapshot);
+    }
+  }
+
+  function applyWork(roomId: string, work: RoomWork) {
+    publish(work.updates);
+    if (work.next !== null) scheduleRoom(roomId, work.next);
+  }
+
+  function scheduleRoom(roomId: string, at: number) {
+    if (closing) return;
+    const previous = timers.get(roomId);
+    // An earlier wake can safely recompute the next event from committed state.
+    if (previous && previous.at <= at) return;
+    clearTimeout(previous?.timer);
+    const timer = setTimeout(async () => {
+      timers.delete(roomId);
+      try {
+        applyWork(roomId, await duel.reconcileRoom(roomId));
+      } catch (error) {
+        if (closing) return;
+        console.error('Could not reconcile room', error);
+        scheduleRoom(roomId, now() + 5000);
+      }
+    }, Math.max(0, at - now()));
+    timers.set(roomId, { timer, at });
+  }
+
+  async function close() {
+    closing = true;
+    for (const { timer } of timers.values()) clearTimeout(timer);
+    timers.clear();
+    await io.close();
+    await Promise.all(presence.values());
+  }
+  for (const { roomId, next } of recovered) scheduleRoom(roomId, next);
+
+  function queuePresence(playerId: string, disconnected: boolean) {
+    const event = { playerId, disconnected, at: now() };
+    const work = (presence.get(playerId) ?? Promise.resolve()).then(async () => {
+      while (!closing) {
+        try {
+          const room = await duel.changePresence(event);
+          if (room) applyWork(room.roomId, room);
+          return;
+        } catch (error) {
+          if (closing) return;
+          console.error('Could not record room presence', error);
+          await delay(1000);
+        }
+      }
+    });
+    presence.set(playerId, work);
+    void work.then(() => { if (presence.get(playerId) === work) presence.delete(playerId); });
+    return work;
+  }
 
   io.use(async (socket, next) => {
     try {
@@ -58,20 +134,24 @@ export function createWorduelServer(pool: Pool, options: { now?: () => number; p
     currentSocket.set(playerId, socket.id);
     if (previous) io.sockets.sockets.get(previous)?.disconnect(true);
     const actor: Actor = { playerId, isCurrent: () => currentSocket.get(playerId) === socket.id };
-    socket.on('disconnect', () => { if (actor.isCurrent()) currentSocket.delete(playerId); });
+    const ready = queuePresence(playerId, false);
+    socket.on('disconnect', () => {
+      if (!actor.isCurrent()) return;
+      currentSocket.delete(playerId);
+      if (!closing) void queuePresence(playerId, true);
+    });
 
     async function respond<T>(reply: (result: Result<T>) => void, action: () => Promise<{
-      data: T; updates: { playerId: string; snapshot: Snapshot }[];
+      data: T; updates: Update[];
     }>) {
       if (typeof reply !== 'function') return;
       try {
+        await ready;
         if (!actor.isCurrent()) throw new CommandError('UNAUTHORIZED', 'This connection was replaced.');
         const { data, updates } = await action();
         if (actor.isCurrent()) reply({ ok: true, data });
-        for (const update of updates) {
-          const target = currentSocket.get(update.playerId);
-          if (target) io.to(target).emit('state:update', update.snapshot);
-        }
+        else if (!closing && !currentSocket.has(playerId)) void queuePresence(playerId, true);
+        publish(updates);
       } catch (error) {
         if (error instanceof CommandError) reply({ ok: false, code: error.code, message: error.message });
         else {
@@ -88,10 +168,14 @@ export function createWorduelServer(pool: Pool, options: { now?: () => number; p
       if (!/^[A-Z0-9]{6}$/.test(normalized)) throw new CommandError('INVALID_INPUT', 'Enter a six-character room code.');
       return duel.joinRoom(actor, normalized);
     }));
-    socket.on('room:ready', (input, reply) => respond(reply, () => {
+    socket.on('room:ready', (input, reply) => respond(reply, async () => {
       const { roomId, ready } = fields(input);
       if (typeof ready !== 'boolean') throw new CommandError('INVALID_INPUT', 'Expected a Ready boolean.');
-      return duel.setReady(actor, idOf(roomId), ready);
+      const change = await duel.setReady(actor, idOf(roomId), ready);
+      if (change.data.phase === 'active') {
+        scheduleRoom(change.data.roomId, Date.parse(change.data.deadline));
+      }
+      return change;
     }));
     socket.on('room:leave', (input, reply) => respond(reply, () => duel.leaveRoom(actor, idOf(fields(input).roomId))));
     socket.on('match:guess', (input, reply) => respond(reply, () => {
@@ -105,5 +189,5 @@ export function createWorduelServer(pool: Pool, options: { now?: () => number; p
       return duel.getState(actor, roomId !== undefined ? { roomId: idOf(roomId) } : { matchId: idOf(matchId) });
     }));
   });
-  return { server, io };
+  return { server, io, close };
 }

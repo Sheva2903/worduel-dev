@@ -4,18 +4,18 @@ import type { Guess, Mark } from './game.js';
 export type LobbyPlayer = { id: string; nickname: string; connected: boolean; ready: boolean; role: 'host' | 'guest' };
 type RoomState = { roomId: string; version: number };
 export type Lobby = RoomState & { phase: 'lobby'; code: string; players: LobbyPlayer[]; notice?: string };
-export type ClosedLobby = RoomState & { phase: 'closed'; reason: 'host_left' };
+export type ClosedLobby = RoomState & { phase: 'closed'; reason: 'host_left' | 'host_disconnected' | 'guest_disconnected' };
 export type ActiveMatch = RoomState & {
   phase: 'active'; matchId: string; serverTime: string; deadline: string;
   guesses: Guess[]; opponent: { nickname: string; connected: boolean; feedback: Mark[][] };
 };
 export type MatchResult = RoomState & {
-  phase: 'completed'; matchId: string; completedAt: string; reason: 'solved' | 'exhausted' | 'deadline';
-  outcome: 'win' | 'loss' | 'draw';
+  phase: 'completed'; matchId: string; completedAt: string; reason: 'solved' | 'exhausted' | 'deadline' | 'forfeit' | 'abandoned';
+  outcome: 'win' | 'loss' | 'draw' | 'no_winner';
 };
 export type Snapshot = Lobby | ClosedLobby | ActiveMatch | MatchResult;
 export type ErrorCode = 'UNAUTHORIZED' | 'FORBIDDEN' | 'NOT_FOUND' | 'ROOM_FULL' | 'ALREADY_IN_MATCH' |
-  'INVALID_INPUT' | 'INVALID_GUESS' | 'NO_ATTEMPTS' | 'INVALID_STATE' | 'MATCH_ENDED' | 'ID_CONFLICT' | 'UNAVAILABLE';
+  'INVALID_INPUT' | 'INVALID_GUESS' | 'NO_ATTEMPTS' | 'INVALID_STATE' | 'MATCH_ENDED' | 'RECONNECT_EXPIRED' | 'ID_CONFLICT' | 'UNAVAILABLE';
 export type Result<T> = { ok: true; data: T } | { ok: false; code: ErrorCode; message: string };
 export type GuessResult = { guess: Guess; state: ActiveMatch | MatchResult };
 export type Guest = { playerId: string; nickname: string };
