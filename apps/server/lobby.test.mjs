@@ -8,6 +8,7 @@ import { DUEL_DURATION_MS } from '@worduel/shared/game';
 import { Pool } from 'pg';
 import { io as connect } from 'socket.io-client';
 import { createWorduelServer } from './src/server.ts';
+import { testHistory } from './history-check.mjs';
 
 const database = process.env.TEST_DATABASE_URL;
 const startTime = Date.UTC(2025, 0, 1);
@@ -134,6 +135,11 @@ test('PostgreSQL-backed guest and duel APIs', {
     return { ada, bo, first, second, roomId, matchId, deadline };
   }
 
+  async function roomStatus(roomId) {
+    const { rows: [room] } = await pool.query('SELECT status FROM rooms WHERE id = $1', [roomId]);
+    return room.status;
+  }
+
   async function waitForDisconnect(player, at) {
     const timeout = AbortSignal.timeout(2000);
     while (!timeout.aborted) {
@@ -147,6 +153,7 @@ test('PostgreSQL-backed guest and duel APIs', {
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);
     await start(true);
+    await testHistory(url, t);
     await t.test('guest HTTP issues and authenticates credentials; unauthorized sockets cannot connect', async () => {
       const health = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) });
       assert.equal(health.status, 200);
@@ -350,6 +357,94 @@ test('PostgreSQL-backed guest and duel APIs', {
       const started = stateUpdate(host, (state) => state.phase === 'active');
       const { socket: guest } = await openSocket(bo.credential);
       assert.equal(success(await send(guest, 'state:get', { roomId })).matchId, (await started).matchId);
+    });
+
+    await t.test('only an empty waiting room expires; host departure still closes immediately', async () => {
+      now = startTime;
+      const orphanId = randomUUID();
+      const orphanCode = 'EMPTY0';
+      await pool.query("INSERT INTO rooms(id, code, status) VALUES ($1, $2, 'waiting')", [orphanId, orphanCode]);
+      await restart();
+      const { rows: [orphan] } = await pool.query('SELECT empty_since FROM rooms WHERE id = $1', [orphanId]);
+      assert.equal(orphan.empty_since.getTime(), now);
+      now += 30 * 60_000 - 1;
+      await restart();
+      assert.equal(await roomStatus(orphanId), 'waiting');
+      now++;
+      await restart();
+      assert.equal(await roomStatus(orphanId), 'closed');
+
+      const { first, second, roomId } = await pairLobby();
+      failure(await send(second, 'room:join', { code: orphanCode }), 'NOT_FOUND');
+      now += 31 * 60_000;
+      success(await send(second, 'room:leave', { roomId }));
+      const lobby = success(await send(first, 'state:get', { roomId }));
+      assert.equal(await roomStatus(roomId), 'waiting');
+      assert.equal(lobby.players.length, 1);
+      success(await send(first, 'room:leave', { roomId }));
+      assert.equal(await roomStatus(roomId), 'closed');
+    });
+
+    await t.test('two distinct result exits close the room without invalidating either result', async () => {
+      now = startTime;
+      const { ada, bo, first, second, roomId, matchId } = await pair();
+      const guess = { matchId, submissionId: randomUUID(), word: target };
+      const [secondResult, reply] = await Promise.all([
+        stateUpdate(second, (state) => state.phase === 'completed'), send(first, 'match:guess', guess),
+      ]);
+      const accepted = success(reply);
+      const { socket: outsider } = await openSocket((await createGuest('Cy')).credential);
+      const closedUpdates = [];
+      second.on('state:update', (state) => { if (state.phase === 'closed') closedUpdates.push(state); });
+      assert.equal(await roomStatus(roomId), 'completed');
+      assert.equal((await pool.query('SELECT 1 FROM room_seats WHERE room_id = $1', [roomId])).rowCount, 0);
+      failure(await send(outsider, 'room:leave', { roomId }), 'FORBIDDEN');
+
+      now++;
+      success(await send(first, 'room:leave', { roomId }));
+      now++;
+      success(await send(first, 'room:leave', { roomId }));
+      assert.equal(await roomStatus(roomId), 'completed');
+      assert.deepEqual(success(await send(second, 'state:get', { roomId })), secondResult);
+      const { rows: [departure] } = await pool.query('SELECT result_left_at FROM match_participants WHERE match_id = $1 AND guest_id = $2',
+        [matchId, ada.playerId]);
+      assert.equal(departure.result_left_at.getTime(), now - 1);
+
+      success(await send(second, 'room:leave', { roomId }));
+      success(await send(second, 'room:leave', { roomId }));
+      assert.equal(await roomStatus(roomId), 'closed');
+      assert.deepEqual(success(await send(second, 'state:get', { matchId })), secondResult);
+      assert.deepEqual(success(await send(first, 'state:get', { roomId })), accepted.state);
+      assert.deepEqual(success(await send(first, 'match:guess', guess)), accepted);
+      failure(await send(outsider, 'state:get', { roomId }), 'FORBIDDEN');
+      failure(await send(outsider, 'match:guess', guess), 'FORBIDDEN');
+      assert.deepEqual(closedUpdates, []);
+
+      for (const [participant, outcome] of [[ada, 'win'], [bo, 'loss']]) {
+        const history = await fetch(`${url}/history`, {
+          headers: { Authorization: `Bearer ${participant.credential}` }, signal: AbortSignal.timeout(3000),
+        });
+        assert.equal(history.status, 200);
+        assert.deepEqual(await history.json(), [{ id: matchId, mode: 'duel', outcome, completedAt: secondResult.completedAt }]);
+      }
+    });
+
+    await t.test('the recovered scheduler expires a completed room after 30 seconds without a state request', async () => {
+      now = startTime;
+      const { ada, first, roomId, matchId } = await pair();
+      const guess = { matchId, submissionId: randomUUID(), word: target };
+      const accepted = success(await send(first, 'match:guess', guess));
+      success(await send(first, 'room:leave', { roomId }));
+      now += 29_000;
+      await restart();
+      assert.equal(await roomStatus(roomId), 'completed');
+      now += 1000;
+      const timeout = AbortSignal.timeout(2000);
+      while (await roomStatus(roomId) === 'completed') await delay(10, undefined, { signal: timeout });
+      assert.equal(await roomStatus(roomId), 'closed');
+      const { socket: host } = await openSocket(ada.credential);
+      assert.deepEqual(success(await send(host, 'state:get', { matchId })), accepted.state);
+      assert.deepEqual(success(await send(host, 'match:guess', guess)), accepted);
     });
 
     await t.test('simultaneous correct answers produce one winner and persist across restart', async () => {

@@ -15,13 +15,16 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { randomUUID } from 'expo-crypto';
 import { evaluateGuess, type Guess } from './game';
 import { Board, Button, GuessFeedback, Header, Keypad } from './components';
 import { colors as C } from './theme';
 import { styles as s } from './styles';
 import { demoAnswer, demoWords } from './prototypeData';
 import { openStorage } from './persistence';
-import { loadData, saveData, type RecordItem, type SavedData, type Storage } from './storage';
+import { loadData, saveData, type SoloRecord, type SavedData, type Storage } from './storage';
+import { useJournal } from './journalClient';
+import { displayDate, mergeJournal, outcomeLabel, type JournalRecord } from './journal';
 import { useLobby } from './useLobby';
 import { LiveDuel } from './LiveDuel';
 import { answers, validWords as soloWords, dictionaryVersion as soloDictionaryVersion } from '@worduel/shared/dictionary';
@@ -135,7 +138,6 @@ export default function App() {
   const lobby = useLobby();
   const [seconds, setSeconds] = useState(300);
   const [outcome, setOutcome] = useState<Outcome>('win');
-  const [lastSubmittedRow, setLastSubmittedRow] = useState<number | null>(null);
   const [soloPuzzle, setSoloPuzzle] = useState<{
     answer: string;
     dictionaryVersion: string;
@@ -143,26 +145,37 @@ export default function App() {
   const finishing = useRef(false);
   const answer = mode === 'solo' ? (soloPuzzle?.answer ?? '') : demoAnswer;
 
-  const [records, setRecords] = useState<RecordItem[]>([]);
+  const [soloRecords, setSoloRecords] = useState<SoloRecord[]>([]);
+  const [previewRecords, setPreviewRecords] = useState<JournalRecord[]>([]);
   const storage = useRef<Storage | null>(null);
   const savedData = useRef<SavedData | null>(null);
   const [storageReady, setStorageReady] = useState(false);
   const [storageError, setStorageError] = useState('');
-  const [selectedRecord, setSelectedRecord] = useState<RecordItem | null>(null);
+  const [selectedRecord, setSelectedRecord] = useState<JournalRecord | null>(null);
   const [hasSolo, setHasSolo] = useState(false);
   const [soloSnapshot, setSoloSnapshot] = useState<{
     guesses: Guess[];
     current: string;
   }>({ guesses: [], current: '' });
 
+  const journal = useJournal(lobby.serverUrl, nickname, soloRecords, storageReady,
+    screen === 'stats' || screen === 'journalEntry', (ids, scope) => {
+      const data = savedData.current;
+      if (!data) return false;
+      const records = data.records.map((record) => ids.has(record.id) ? { ...record, syncedTo: scope } : record);
+      if (!persist({ ...data, records })) return false;
+      setSoloRecords(records);
+      return true;
+    });
+
   function loadStorage() {
     try {
       const nextStorage = openStorage();
-      const data = loadData(nextStorage);
+      const data = loadData(nextStorage, randomUUID);
       storage.current = nextStorage;
       savedData.current = data;
       setNickname(data.nickname);
-      setRecords(data.records);
+      setSoloRecords(data.records);
       setSoloPuzzle(data.activeSolo);
       setHasSolo(data.activeSolo !== null);
       if (data.activeSolo) {
@@ -202,8 +215,6 @@ export default function App() {
   }
 
   function goBack() {
-    if (lobby.pending) return;
-    if (finishing.current) return;
     if (screen === 'liveDuel') {
       if (lobby.duel?.phase === 'completed') {
         lobby.dismissDuel();
@@ -211,6 +222,7 @@ export default function App() {
       }
       return;
     }
+    if (lobby.pending || finishing.current) return;
     setMessage('');
     if (screen === 'lobby' && lobby.live && lobby.room) {
       lobby.leave();
@@ -280,29 +292,24 @@ export default function App() {
     setCurrent('');
     setMessage('');
     setSeconds(300);
-    setLastSubmittedRow(null);
     if (nextMode === 'solo') setHasSolo(true);
     setScreen(nextMode);
   }
 
   function finish(result: Outcome, completedGuesses: Guess[]): boolean {
-    const record: RecordItem = {
-      mode,
-      outcome: result,
-      guesses: completedGuesses,
-      answer,
-      date: new Date().toLocaleDateString(),
-    };
+    const details = { id: randomUUID(), completedAt: new Date().toISOString(), guesses: completedGuesses, answer };
     if (mode === 'solo') {
       const data = savedData.current;
-      if (!data || !persist({ ...data, activeSolo: null, records: [record, ...data.records] })) {
-        finishing.current = false;
-        return false;
-      }
+      if (!data || result === 'draw') return false;
+      const record: SoloRecord = { ...details, mode: 'solo', outcome: result };
+      const records = [record, ...data.records];
+      if (!persist({ ...data, activeSolo: null, records })) return false;
+      setSoloRecords(records);
       setHasSolo(false);
+    } else {
+      setPreviewRecords((previous) => [{ ...details, mode: 'duel', outcome: result }, ...previous]);
     }
     setOutcome(result);
-    setRecords((previous) => [record, ...previous]);
     if (mode === 'solo') {
       finishing.current = true;
       setTimeout(() => {
@@ -345,7 +352,6 @@ export default function App() {
       return;
     }
 
-    const nextIndex = activeGuesses.length;
     const next = [
       ...activeGuesses,
       { word: activeCurrent, marks: evaluateGuess(activeCurrent, answer) },
@@ -355,7 +361,6 @@ export default function App() {
         if (!finish(activeCurrent === answer ? 'win' : 'loss', next)) return;
       } else if (!saveSoloProgress(next, '')) return;
     }
-    setLastSubmittedRow(nextIndex);
     setGuesses(next);
     setCurrent('');
 
@@ -409,7 +414,6 @@ export default function App() {
     setGuesses(soloSnapshot.guesses);
     setCurrent(soloSnapshot.current);
     setMode('solo');
-    setLastSubmittedRow(null);
     setScreen('solo');
   }
 
@@ -459,6 +463,7 @@ export default function App() {
             62,
           ),
         );
+  const records = mergeJournal(soloRecords, journal.rows, previewRecords);
   const wins = records.filter((record) => record.outcome === 'win').length;
   const losses = records.filter((record) => record.outcome === 'loss').length;
   const ownPlayer = lobby.room?.players.find((player) => player.id === lobby.playerId);
@@ -756,7 +761,6 @@ export default function App() {
                     guesses={guesses}
                     current={current}
                     tileSize={tileSize}
-                    lastSubmittedRow={lastSubmittedRow}
                   />
                 </View>
                 <View
@@ -843,40 +847,38 @@ export default function App() {
                   {wins} {wins === 1 ? 'win' : 'wins'} ·{' '}
                   {losses} {losses === 1 ? 'loss' : 'losses'}
                 </Text>
+                {lobby.serverUrl && journal.status !== 'online' && (
+                  <View>
+                    <Text style={s.body} accessibilityLiveRegion="polite">
+                      {journal.status === 'loading' ? 'Updating journal…' : journal.status === 'partial'
+                        ? 'Some solo results are saved only on this device.'
+                        : journal.status === 'unavailable' ? 'Online history is unavailable. Showing saved solo games.'
+                          : 'Offline · showing solo games saved on this device.'}
+                    </Text>
+                    {journal.status === 'unavailable' && <Button label="Retry" secondary onPress={journal.refresh} />}
+                  </View>
+                )}
                 {records.length ? (
-                  records.map((record, index) => (
+                  records.map((record) => (
                     <Pressable
-                      key={index}
+                      key={`${record.mode}:${record.id}`}
                       accessibilityRole="button"
-                      accessibilityLabel={`${record.mode === 'solo' ? 'Solo practice' : 'The duel'}, ${record.outcome}, ${record.guesses.length} ${record.guesses.length === 1 ? 'guess' : 'guesses'}, ${record.date}. View game.`}
+                      accessibilityLabel={`${record.mode === 'solo' ? 'Solo practice' : 'Private duel'}, ${outcomeLabel(record.outcome)}, ${displayDate(record)}. View game.`}
                       onPress={() => {
                         setSelectedRecord(record);
                         setScreen('journalEntry');
                       }}
-                      style={({ pressed }) => [
-                        s.historyRow,
-                        pressed && s.homeModePressed,
-                      ]}
+                      style={({ pressed }) => [s.historyRow, pressed && s.homeModePressed]}
                     >
-                      <View style={s.journalBoard}>
-                        <Board guesses={record.guesses} compact journal />
-                      </View>
+                      {record.guesses && <View style={s.journalBoard}><Board guesses={record.guesses} compact journal /></View>}
                       <View style={s.modeCopy}>
-                        <Text style={s.journalAnswer}>{record.answer}</Text>
-                        <Text style={s.journalMode}>
-                          {record.mode === 'solo'
-                            ? 'Solo practice'
-                            : 'The duel'}
-                        </Text>
-                        <Text style={s.journalMeta}>
-                          {record.outcome} · {record.guesses.length}{' '}
-                          {record.guesses.length === 1 ? 'guess' : 'guesses'}
-                        </Text>
-                        <Text style={s.journalMeta}>{record.date}</Text>
+                        <Text style={s.journalAnswer}>{record.answer ?? (record.mode === 'solo' ? 'Solo practice' : 'Private duel')}</Text>
+                        {record.answer && <Text style={s.journalMode}>{record.mode === 'solo' ? 'Solo practice' : 'The duel'}</Text>}
+                        <Text style={s.journalMeta}>{outcomeLabel(record.outcome)} · {displayDate(record)}</Text>
                       </View>
                     </Pressable>
                   ))
-                ) : (
+                ) : journal.status !== 'loading' && (
                   <View style={s.empty}>
                     <Text style={s.emptyTitle}>No games yet.</Text>
                     <Button
@@ -899,18 +901,20 @@ export default function App() {
                     : 'The duel'}
                 </Text>
                 <Text style={s.body}>
-                  {selectedRecord.date} · {selectedRecord.outcome} ·{' '}
-                  {selectedRecord.guesses.length}{' '}
-                  {selectedRecord.guesses.length === 1 ? 'guess' : 'guesses'}
+                  {displayDate(selectedRecord)} · {outcomeLabel(selectedRecord.outcome)}
                 </Text>
-                <View style={s.boardWrap}>
-                  <Board guesses={selectedRecord.guesses} />
-                </View>
-                <GuessFeedback guesses={selectedRecord.guesses} />
-                <View style={s.resultWord}>
-                  <Text style={s.resultWordLabel}>ANSWER</Text>
-                  <Text style={s.resultWordText}>{selectedRecord.answer}</Text>
-                </View>
+                {selectedRecord.guesses && (
+                  <>
+                    <View style={s.boardWrap}><Board guesses={selectedRecord.guesses} /></View>
+                    <GuessFeedback guesses={selectedRecord.guesses} />
+                  </>
+                )}
+                {selectedRecord.answer && (
+                  <View style={s.resultWord}>
+                    <Text style={s.resultWordLabel}>ANSWER</Text>
+                    <Text style={s.resultWordText}>{selectedRecord.answer}</Text>
+                  </View>
+                )}
               </View>
             </>
           )}

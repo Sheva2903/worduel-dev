@@ -10,8 +10,11 @@ export class CommandError extends Error {
 }
 
 export type Actor = { playerId: string; isCurrent: () => boolean };
-type Room = { id: string; code: string; status: 'waiting' | 'active' | 'completed' | 'closed'; version: number };
+type Room = {
+  id: string; code: string; status: 'waiting' | 'active' | 'completed' | 'closed'; version: number; empty_since: Date | null;
+};
 type Participant = { guest_id: string; nickname: string; seat: number };
+type MatchParticipant = Participant & { result_left_at: Date | null };
 type Seat = Participant & { ready: boolean; disconnected_at: Date | null };
 type Match = {
   id: string; target: string; deadline_at: Date; finished_at: Date | null;
@@ -23,6 +26,8 @@ type Change<T> = { data: T; updates: Update[] };
 export type RoomWork = { updates: Update[]; next: number | null };
 type Ending = { at: number; reason: 'deadline' | 'forfeit' | 'abandoned'; winner: string | null };
 const graceMs = 30_000;
+const emptyRoomMs = 30 * 60_000;
+export const resultRetentionMs = 30_000;
 const graceEnds = (seat: Seat) => seat.disconnected_at === null ? Infinity : seat.disconnected_at.getTime() + graceMs;
 
 function matchEnding(match: Match, seats: Seat[]): Ending {
@@ -42,7 +47,7 @@ function matchEnding(match: Match, seats: Seat[]): Ending {
 export function createDuelService(pool: Pool, connected: (id: string) => boolean, now = Date.now,
   pickTarget = () => answers[randomInt(answers.length)]) {
   async function getRoom(client: PoolClient, by: 'id' | 'code', value: string): Promise<Room> {
-    const { rows: [room] } = await client.query<Room>(`SELECT id, code, status, version FROM rooms WHERE ${by} = $1 FOR UPDATE`, [value]);
+    const { rows: [room] } = await client.query<Room>(`SELECT id, code, status, version, empty_since FROM rooms WHERE ${by} = $1 FOR UPDATE`, [value]);
     if (!room) throw new CommandError('NOT_FOUND', 'Room not found.');
     return room;
   }
@@ -56,7 +61,7 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
     const { rows: [match] } = await client.query<Match>(`SELECT id, target, deadline_at, finished_at, outcome, winner_id
       FROM matches WHERE room_id = $1`, [roomId]);
     if (!match) throw new CommandError('NOT_FOUND', 'Match not found.');
-    const participants = (await client.query<Participant>(`SELECT guest_id, seat, nickname
+    const participants = (await client.query<MatchParticipant>(`SELECT guest_id, seat, nickname, result_left_at
       FROM match_participants WHERE match_id = $1 ORDER BY seat`, [match.id])).rows;
     return { match, participants };
   }
@@ -76,6 +81,16 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
     await client.query('UPDATE rooms SET status = $2, version = version + 1 WHERE id = $1', [room.id, status]);
     room.status = status;
     room.version++;
+  }
+
+  async function syncCompletedRoom(client: PoolClient, room: Room, match: Match, participants: MatchParticipant[], at: number) {
+    if (room.status !== 'completed' || !match.finished_at) return null;
+    const expiresAt = match.finished_at.getTime() + resultRetentionMs;
+    if (at < expiresAt && participants.some(({ result_left_at }) => result_left_at === null)) return expiresAt;
+    // Closing the room does not change or invalidate its published result.
+    await client.query("UPDATE rooms SET status = 'closed' WHERE id = $1", [room.id]);
+    room.status = 'closed';
+    return null;
   }
 
   async function finish(client: PoolClient, room: Room, match: Match, outcome: MatchResult['reason'], winnerId: string | null, at: Date) {
@@ -150,7 +165,7 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
         requireCurrent(actor);
         const code = randomInt(36 ** 6).toString(36).toUpperCase().padStart(6, '0');
         const { rows: [room] } = await client.query<Room>(`INSERT INTO rooms(id, code, status) VALUES ($1, $2, 'waiting')
-          ON CONFLICT (code) DO NOTHING RETURNING id, code, status, version`, [id, code]);
+          ON CONFLICT (code) DO NOTHING RETURNING id, code, status, version, empty_since`, [id, code]);
         if (!room) continue;
         await addSeat(client, id, actor.playerId, 1);
         return { data: lobbyOf(room, await seatsIn(client, id)), updates: [] };
@@ -166,7 +181,9 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
       requireCurrent(actor);
       if (room.status === 'closed' || room.status === 'completed') throw new CommandError('NOT_FOUND', 'Room not found.');
       if (room.status === 'active' || seats.length >= 2) throw new CommandError('ROOM_FULL', 'This room is full.');
-      if (graceEnds(seats[0]) <= now()) throw new CommandError('NOT_FOUND', 'The host’s reconnect window expired.');
+      const host = seats.find(({ seat }) => seat === 1);
+      if (!host) throw new CommandError('NOT_FOUND', 'Room not found.');
+      if (graceEnds(host) <= now()) throw new CommandError('NOT_FOUND', 'The host’s reconnect window expired.');
       await addSeat(client, room.id, actor.playerId, 2);
       await bump(client, room);
       const joined = await seatsIn(client, room.id);
@@ -238,8 +255,18 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
   function leaveRoom(actor: Actor, roomId: string): Promise<Change<null>> {
     return withTransaction(pool, async (client) => {
       const room = await getRoom(client, 'id', roomId);
-      if (room.status === 'completed') {
-        requireMember((await matchIn(client, room.id)).participants, actor.playerId);
+      if (room.status === 'completed' || room.status === 'closed') {
+        const { match, participants } = await matchIn(client, room.id);
+        const member = requireMember(participants, actor.playerId);
+        requireCurrent(actor);
+        const at = now();
+        const next = await syncCompletedRoom(client, room, match, participants, at);
+        if (next !== null && member.result_left_at === null) {
+          member.result_left_at = new Date(at);
+          await client.query('UPDATE match_participants SET result_left_at = $3 WHERE match_id = $1 AND guest_id = $2',
+            [match.id, actor.playerId, member.result_left_at]);
+          await syncCompletedRoom(client, room, match, participants, at);
+        }
         return { data: null, updates: [] };
       }
       if (room.status !== 'waiting') throw new CommandError('INVALID_STATE', 'You can only leave a lobby or a completed result.');
@@ -254,13 +281,30 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
   type Presence = { playerId: string; disconnected: boolean; at: number };
 
   async function syncRoom(client: PoolClient, room: Room, at: number, presence?: Presence, recovering = false): Promise<RoomWork> {
-    if (room.status === 'closed' || room.status === 'completed') return { updates: [], next: null };
+    if (room.status === 'closed') return { updates: [], next: null };
+    if (room.status === 'completed') {
+      const { match, participants } = await matchIn(client, room.id);
+      return { updates: [], next: await syncCompletedRoom(client, room, match, participants, at) };
+    }
     const seats = await seatsIn(client, room.id);
     const active = room.status === 'active' ? await matchIn(client, room.id) : null;
+    if (!active && seats.length === 0) {
+      // Normal room creation seats its host atomically, so only orphaned rooms need this clock.
+      if (!room.empty_since) {
+        room.empty_since = new Date(at);
+        await client.query('UPDATE rooms SET empty_since = $2 WHERE id = $1', [room.id, room.empty_since]);
+      }
+      const expiresAt = room.empty_since.getTime() + emptyRoomMs;
+      if (expiresAt > at) return { updates: [], next: expiresAt };
+      await bump(client, room, 'closed');
+      return { updates: [], next: null };
+    }
+    if (room.empty_since) await client.query('UPDATE rooms SET empty_since = NULL WHERE id = $1', [room.id]);
     if (active) {
       const ending = matchEnding(active.match, seats);
       if (ending.at <= at) {
-        return { updates: await finishEnding(client, room, active.match, active.participants, ending), next: null };
+        const updates = await finishEnding(client, room, active.match, active.participants, ending);
+        return { updates, next: await syncCompletedRoom(client, room, active.match, active.participants, at) };
       }
     }
 
@@ -293,7 +337,8 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
       const ending = matchEnding(active.match, seats);
       if (ending.at <= at) {
         // A timely reconnection can resolve an earlier expired grace period.
-        return { updates: await finishEnding(client, room, active.match, active.participants, { ...ending, at }), next: null };
+        const updates = await finishEnding(client, room, active.match, active.participants, { ...ending, at });
+        return { updates, next: await syncCompletedRoom(client, room, active.match, active.participants, at) };
       }
       if (changed) {
         await bump(client, room);
@@ -382,7 +427,6 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
     return withTransaction(pool, async (client) => {
       const room = 'roomId' in lookup ? await getRoom(client, 'id', lookup.roomId) : await roomOfMatch(client, lookup.matchId);
       requireCurrent(actor);
-      if (room.status === 'closed') throw new CommandError('NOT_FOUND', 'Room not found.');
       if (room.status === 'waiting') {
         const seats = await seatsIn(client, room.id);
         requirePresent(requireMember(seats, actor.playerId), now());
@@ -390,12 +434,16 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
       }
       const { match, participants } = await matchIn(client, room.id);
       requireMember(participants, actor.playerId);
-      if (match.finished_at) return { data: matchView(room, match, participants, [], actor.playerId), updates: [] };
+      if (match.finished_at) {
+        await syncCompletedRoom(client, room, match, participants, now());
+        return { data: matchView(room, match, participants, [], actor.playerId), updates: [] };
+      }
       const seats = await seatsIn(client, room.id);
       const at = now();
       const ending = matchEnding(match, seats);
       if (ending.at <= at) {
         const updates = await finishEnding(client, room, match, participants, ending);
+        await syncCompletedRoom(client, room, match, participants, at);
         return { data: matchView(room, match, participants, [], actor.playerId), updates };
       }
       requirePresent(requireMember(seats, actor.playerId), at);

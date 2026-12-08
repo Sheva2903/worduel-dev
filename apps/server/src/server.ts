@@ -3,8 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { Server } from 'socket.io';
 import type { ClientToServerEvents, Result, ServerToClientEvents } from '@worduel/shared';
-import { CommandError, createDuelService, type Actor, type RoomWork, type Update } from './duel.js';
+import { CommandError, createDuelService, resultRetentionMs, type Actor, type RoomWork, type Update } from './duel.js';
 import { authenticateGuest, handleGuestRequest } from './guest.js';
+import { handleHistoryRequest } from './history.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,11 +25,11 @@ export async function createWorduelServer(pool: Pool, { now = Date.now, pickTarg
   const currentSocket = new Map<string, string>();
   const duel = createDuelService(pool, (id) => currentSocket.has(id), now, pickTarget);
   const recoveryTime = now();
-  const { rows: occupied } = await pool.query<{ room_id: string }>('SELECT DISTINCT room_id FROM room_seats');
+  const { rows: rooms } = await pool.query<{ id: string }>("SELECT id FROM rooms WHERE status <> 'closed'");
   const recovered: { roomId: string; next: number }[] = [];
-  for (const { room_id } of occupied) {
-    const { next } = await duel.reconcileRoom(room_id, recoveryTime);
-    if (next !== null) recovered.push({ roomId: room_id, next });
+  for (const { id } of rooms) {
+    const { next } = await duel.reconcileRoom(id, recoveryTime);
+    if (next !== null) recovered.push({ roomId: id, next });
   }
 
   const server = createServer(async (request, response) => {
@@ -36,7 +37,7 @@ export async function createWorduelServer(pool: Pool, { now = Date.now, pickTarg
       if (request.method === 'GET' && request.url === '/health') {
         await pool.query('SELECT 1');
         response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"status":"ok"}');
-      } else if (!await handleGuestRequest(pool, request, response)) {
+      } else if (!await handleGuestRequest(pool, request, response) && !await handleHistoryRequest(pool, request, response)) {
         response.writeHead(404).end();
       }
     } catch (error) {
@@ -55,8 +56,7 @@ export async function createWorduelServer(pool: Pool, { now = Date.now, pickTarg
   function publish(updates: Update[]) {
     for (const { playerId, snapshot } of updates) {
       if (snapshot.phase === 'completed') {
-        clearTimeout(timers.get(snapshot.roomId)?.timer);
-        timers.delete(snapshot.roomId);
+        scheduleRoom(snapshot.roomId, Date.parse(snapshot.completedAt) + resultRetentionMs);
       }
       const target = currentSocket.get(playerId);
       if (target) io.to(target).emit('state:update', snapshot);

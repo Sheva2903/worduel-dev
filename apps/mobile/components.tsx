@@ -68,21 +68,15 @@ function Tile({
   small = false,
   journal = false,
   size,
-  col = 0,
-  isLatestRow = false,
 }: {
   letter?: string;
   mark?: Mark;
   small?: boolean;
   journal?: boolean;
   size?: number;
-  col?: number;
-  isLatestRow?: boolean;
 }) {
   const popAnim = useRef(new Animated.Value(1)).current;
-  const flipAnim = useRef(new Animated.Value(mark ? 1 : 0)).current;
   const prevLetter = useRef(letter);
-  const [revealed, setRevealed] = useState(!!mark && !isLatestRow);
 
   // Zoom / pop animation when typing a letter into an active tile
   useEffect(() => {
@@ -98,45 +92,12 @@ function Tile({
     prevLetter.current = letter;
   }, [letter, mark, small, journal, popAnim]);
 
-  // Flip animation on guess submission (Enter key)
-  useEffect(() => {
-    if (mark && isLatestRow && !small && !journal) {
-      setRevealed(false);
-      flipAnim.setValue(0);
-
-      const delay = col * 180;
-      const animTimer = setTimeout(() => {
-        Animated.timing(flipAnim, {
-          toValue: 1,
-          duration: 360,
-          useNativeDriver: true,
-        }).start();
-      }, delay);
-
-      const colorTimer = setTimeout(() => {
-        setRevealed(true);
-      }, delay + 180);
-
-      return () => {
-        clearTimeout(animTimer);
-        clearTimeout(colorTimer);
-      };
-    } else {
-      setRevealed(!!mark);
-      flipAnim.setValue(mark ? 1 : 0);
-    }
-  }, [mark, isLatestRow, col, small, journal, flipAnim]);
-
-  const rotateX = flipAnim.interpolate({
-    inputRange: [0, 0.5, 1],
-    outputRange: ['0deg', '90deg', '0deg'],
-  });
-
   const label = mark
     ? `${letter ? `${letter}, ` : ''}${mark === 'correct' ? 'correct position' : mark === 'present' ? 'in word, wrong position' : 'not in word'}`
     : letter || 'empty';
 
-  const isFilled = !!letter && !revealed;
+  const isFilled = !!letter && !mark;
+  const glyph = mark && { correct: '✓', present: '~', absent: '×' }[mark];
 
   return (
     <Animated.View
@@ -148,27 +109,18 @@ function Tile({
         journal && s.tileJournal,
         size !== undefined && { width: size, height: size },
         isFilled && s.tileFilled,
-        revealed && mark === 'correct' && s.tileCorrect,
-        revealed && mark === 'present' && s.tilePresent,
-        revealed && mark === 'absent' && s.tileAbsent,
-        {
-          transform: [
-            { scale: popAnim },
-            { perspective: 1000 },
-            { rotateX },
-          ],
-        },
+        mark === 'correct' && s.tileCorrect,
+        mark === 'present' && s.tilePresent,
+        mark === 'absent' && s.tileAbsent,
+        { transform: [{ scale: popAnim }] },
       ]}
     >
-      <Text
-        style={[
-          s.tileLetter,
-          small && s.tileLetterSmall,
-          revealed && !!mark && s.tileLetterMarked,
-        ]}
-      >
-        {letter}
-      </Text>
+      {!!letter && <Text style={[s.tileLetter, !!mark && s.tileLetterMarked]}>{letter}</Text>}
+      {glyph && (
+        <Text accessible={false} style={[s.tileGlyph, !letter && s.tileGlyphCentered, small && s.tileGlyphSmall]}>
+          {glyph}
+        </Text>
+      )}
     </Animated.View>
   );
 }
@@ -214,14 +166,12 @@ export function Board({
   compact = false,
   journal = false,
   tileSize,
-  lastSubmittedRow = null,
 }: {
   guesses: Guess[];
   current?: string;
   compact?: boolean;
   journal?: boolean;
   tileSize?: number;
-  lastSubmittedRow?: number | null;
 }) {
   return (
     <View
@@ -237,8 +187,6 @@ export function Board({
           {Array.from({ length: 5 }, (_, col) => (
             <Tile
               key={col}
-              col={col}
-              isLatestRow={row === lastSubmittedRow}
               small={compact}
               journal={journal}
               size={tileSize}

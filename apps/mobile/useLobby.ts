@@ -241,6 +241,7 @@ export function useLobby() {
       void runDuelCommand('Updating ready status…', async (socket) => {
         const reply = await socket.timeout(duelRequestTimeout).emitWithAck('room:ready', { roomId: current.roomId, ready });
         if (!reply.ok) throw new Error(reply.message);
+        if (socketRef.current !== socket) return;
         applySnapshot(reply.data);
       });
       return;
@@ -295,7 +296,8 @@ export function useLobby() {
         rejected = true;
         if (reply.code === 'MATCH_ENDED') {
           const state = await socket.timeout(duelRequestTimeout).emitWithAck('state:get', { matchId });
-          if (state.ok && socketRef.current === socket) {
+          if (socketRef.current !== socket) return false;
+          if (state.ok) {
             applySnapshot(state.data);
             return;
           }
@@ -310,9 +312,25 @@ export function useLobby() {
   }
 
   function dismissDuel() {
-    if (pendingRef.current) return;
+    if (duel?.phase !== 'completed') return;
+    const { roomId } = duel;
+    const socket = socketRef.current;
+    // Detach before navigating so a late acknowledgement or update cannot reopen the result.
+    operation.current++;
+    socketRef.current = null;
+    currentRoomId.current = null;
+    latestVersion.current = -1;
+    pendingRef.current = false;
+    setPending(false);
+    setPendingMessage('');
+    setError('');
+    updateRestoring(false);
     setDuel(null);
-    leave();
+    if (socket) {
+      void leaveRoom(socket, roomId).catch(() => {
+        // If the notification cannot be delivered, the server expires the room on its own.
+      }).finally(() => socket.disconnect());
+    }
   }
 
   function leave() {
@@ -392,6 +410,6 @@ export function useLobby() {
     socketRef.current = null;
   }, []);
 
-  return { room, duel, localDeadline, playerId: live ? playerId.current : mockPlayerId,
+  return { room, duel, localDeadline, playerId: live ? playerId.current : mockPlayerId, serverUrl: live ? serverUrl : null,
     pending, pendingMessage, error, live, restoring, enter, setReady, leave, clearError, submitGuess, refreshDuel, dismissDuel };
 }

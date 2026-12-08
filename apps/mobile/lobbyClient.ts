@@ -77,7 +77,24 @@ function serviceMessage(body: unknown): string | null {
   return body.message.slice(0, 200);
 }
 
-export async function getGuestSession(
+let profileQueue: Promise<void> = Promise.resolve();
+
+export function getGuestSession(
+  serverUrl: string,
+  nickname: string,
+  store: GuestSessionStore,
+  signal: AbortSignal,
+): Promise<GuestSession> {
+  // The lobby and Journal share one SecureStore identity, even on simultaneous first use.
+  const session = profileQueue.then(() => {
+    if (signal.aborted) throw new Error('Guest request cancelled.');
+    return loadGuestSession(serverUrl, nickname, store, signal);
+  });
+  profileQueue = session.then(() => undefined, () => undefined);
+  return session;
+}
+
+async function loadGuestSession(
   serverUrl: string,
   nickname: string,
   store: GuestSessionStore,

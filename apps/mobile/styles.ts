@@ -321,8 +321,10 @@ export const styles = StyleSheet.create({
   tilePresent: { backgroundColor: C.yellow, borderColor: C.yellow },
   tileAbsent: { backgroundColor: C.gray, borderColor: C.gray },
   tileLetter: { fontSize: 24, fontWeight: '800', color: C.ink },
-  tileLetterSmall: { fontSize: 8 },
   tileLetterMarked: { color: C.white },
+  tileGlyph: { position: 'absolute', top: 0, right: 2, color: C.white, fontSize: 9, fontWeight: '800', includeFontPadding: false },
+  tileGlyphCentered: { position: 'relative', top: undefined, right: undefined },
+  tileGlyphSmall: { fontSize: 8 },
 
   messageBox: {
     minHeight: 36,

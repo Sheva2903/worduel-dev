@@ -54,11 +54,11 @@ export function LiveDuel({ state, deadline, tileSize, pending, restoring, pendin
   if (state.phase === 'completed') {
     return (
       <>
-        <Header title="Result" onBack={pending ? undefined : onDone} />
+        <Header title="Result" onBack={onDone} />
         <View style={s.resultContent}>
           <Text style={s.resultTitle}>{resultTitles[state.outcome]}</Text>
           <Text style={s.body}>{resultReasons[state.reason]}</Text>
-          <Button label="Back to home" disabled={pending} onPress={onDone} />
+          <Button label="Back to home" onPress={onDone} />
         </View>
       </>
     );

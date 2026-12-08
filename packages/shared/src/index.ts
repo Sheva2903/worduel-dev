@@ -20,6 +20,13 @@ export type Result<T> = { ok: true; data: T } | { ok: false; code: ErrorCode; me
 export type GuessResult = { guess: Guess; state: ActiveMatch | MatchResult };
 export type Guest = { playerId: string; nickname: string };
 export type GuestSession = Guest & { credential: string };
+export type SoloResultInput = { outcome: 'win' | 'loss'; completedAt: string };
+export type SoloResultReceipt = Pick<SoloResultInput, 'outcome'> & { gameId: string };
+export type HistoryEntry = { id: string } & (
+  | ({ mode: 'solo' } & SoloResultInput)
+  | ({ mode: 'duel' } & Pick<MatchResult, 'outcome' | 'completedAt'>)
+);
+export type Statistics = { gamesPlayed: number; wins: number; losses: number };
 
 type Reply<T> = (result: Result<T>) => void;
 export interface ClientToServerEvents {

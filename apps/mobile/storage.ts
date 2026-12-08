@@ -1,11 +1,13 @@
 import type { Guess } from './game';
+import type { SoloResultInput } from '@worduel/shared';
 
-export type RecordItem = {
-  mode: 'solo' | 'match';
-  outcome: 'win' | 'loss' | 'draw';
+export type SoloRecord = SoloResultInput & {
+  id: string;
+  mode: 'solo';
   guesses: Guess[];
   answer: string;
-  date: string;
+  date?: string;
+  syncedTo?: string;
 };
 
 export type SoloGame = {
@@ -16,10 +18,10 @@ export type SoloGame = {
 };
 
 export type SavedData = {
-  version: 1;
+  version: 2;
   nickname: string;
   activeSolo: SoloGame | null;
-  records: RecordItem[];
+  records: SoloRecord[];
 };
 
 export type Storage = {
@@ -28,7 +30,7 @@ export type Storage = {
 };
 
 export const emptyData = (): SavedData => ({
-  version: 1,
+  version: 2,
   nickname: 'Player',
   activeSolo: null,
   records: [],
@@ -53,27 +55,45 @@ function isSoloGame(value: unknown): value is SoloGame {
     typeof value.current === 'string' && /^[A-Z]{0,5}$/.test(value.current);
 }
 
-function isRecord(value: unknown): value is RecordItem {
-  return isObject(value) && value.mode === 'solo' &&
-    (value.outcome === 'win' || value.outcome === 'loss') &&
-    isGuesses(value.guesses) && typeof value.answer === 'string' && /^[A-Z]{5}$/.test(value.answer) &&
-    typeof value.date === 'string';
+type LegacyRecord = Pick<SoloRecord, 'mode' | 'outcome' | 'guesses' | 'answer'>;
+
+function hasSoloDetails(value: unknown): value is LegacyRecord & Record<string, unknown> {
+  return isObject(value) && value.mode === 'solo' && (value.outcome === 'win' || value.outcome === 'loss') &&
+    isGuesses(value.guesses) && typeof value.answer === 'string' && /^[A-Z]{5}$/.test(value.answer);
 }
 
-export function loadData(storage: Storage): SavedData {
+function isRecord(value: unknown): value is SoloRecord {
+  return hasSoloDetails(value) && typeof value.id === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value.id) &&
+    typeof value.completedAt === 'string' && Number.isFinite(Date.parse(value.completedAt)) &&
+    (value.date === undefined || typeof value.date === 'string') &&
+    (value.syncedTo === undefined || typeof value.syncedTo === 'string');
+}
+
+function isLegacyRecord(value: unknown): value is LegacyRecord & { date: string } {
+  return hasSoloDetails(value) && typeof value.date === 'string';
+}
+
+export function loadData(storage: Storage, newId: () => string): SavedData {
   const raw = storage.read();
   if (raw === null) return emptyData();
   const value: unknown = JSON.parse(raw);
-  if (!isObject(value) || value.version !== 1 || typeof value.nickname !== 'string' ||
-      !value.nickname.trim() || value.nickname.length > 20 ||
-      !(value.activeSolo === null || isSoloGame(value.activeSolo)) ||
-      !Array.isArray(value.records) || !value.records.every(isRecord)) {
-    throw new Error('Saved data has an unsupported or invalid format');
+  if (isObject(value) && typeof value.nickname === 'string' && value.nickname.trim() && value.nickname.length <= 20 &&
+      (value.activeSolo === null || isSoloGame(value.activeSolo)) && Array.isArray(value.records)) {
+    const { nickname, activeSolo, records } = value;
+    if (value.version === 2 && records.every(isRecord)) return { version: 2, nickname, activeSolo, records };
+    if (value.version === 1 && records.every(isLegacyRecord)) {
+      // V1 stored a locale-dependent display date, not an instant. Preserve its text and the saved order.
+      const migrated: SavedData = { version: 2, nickname, activeSolo, records: records.map((record, index) => ({
+        ...record, id: newId(), completedAt: new Date(-index).toISOString(),
+      })) };
+      saveData(storage, migrated);
+      return migrated;
+    }
   }
-  return value as SavedData;
+  throw new Error('Saved data has an unsupported or invalid format');
 }
 
 export function saveData(storage: Storage, data: SavedData): void {
-  // shortcut: the complete journal is rewritten for each keypress; split it into rows if histories become large.
+  // These short local histories and the current puzzle are stored atomically.
   storage.write(JSON.stringify(data));
 }
