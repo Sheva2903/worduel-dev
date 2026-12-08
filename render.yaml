@@ -2,6 +2,7 @@ services:
   - type: web
     name: worduel
     runtime: node
+    region: singapore
     plan: free
     buildCommand: npm ci --include=dev && npm run build:server
     startCommand: node apps/server/dist/migrate.js && npm run start --workspace @worduel/server
@@ -12,4 +13,6 @@ services:
       - key: HOST
         value: 0.0.0.0
       - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
         sync: false

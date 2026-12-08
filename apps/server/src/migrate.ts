@@ -6,7 +6,7 @@ async function migrate() {
   const directory = join(__dirname, '..', 'migrations');
   const files = (await readdir(directory)).filter((name) => /^\d+_[\w-]+\.sql$/.test(name)).sort();
   if (!files.length) throw new Error(`No SQL migrations found in ${directory}.`);
-  const pool = createPool();
+  const pool = createPool(process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL);
   try {
     const applied = await withTransaction(pool, async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(914375926)');

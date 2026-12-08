@@ -19,6 +19,16 @@ Both modes use the same versioned dictionary. Guess words come from the five-let
 
 ## Run the backend locally
 
+To use the linked Neon database, run `neon env pull`, then from the repository root run:
+
+```powershell
+npm run build
+node --env-file=.env.local apps/server/dist/migrate.js
+node --env-file=.env.local apps/server/dist/index.js
+```
+
+For Render, set both `DATABASE_URL` (pooled) and `DATABASE_URL_UNPOOLED` (direct) to the corresponding Neon values.
+
 Start Docker Desktop (or Docker Engine with Compose):
 
 ```powershell

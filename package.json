@@ -6,6 +6,7 @@
     "packages/*"
   ],
   "scripts": {
+    "build": "npm run build:server",
     "mobile": "npm run start --workspace @worduel/mobile",
     "server": "npm run dev --workspace @worduel/server",
     "build:server": "npm run build --workspace @worduel/server",
@@ -16,5 +17,9 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.18",
+    "@neon/env": "^2.1.21"
   }
 }
