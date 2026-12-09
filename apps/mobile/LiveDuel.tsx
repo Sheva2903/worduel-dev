@@ -3,6 +3,8 @@ import { Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import type { ActiveMatch, MatchResult } from '@worduel/shared';
 import { Board, Button, GuessFeedback, Header, Keypad } from './components';
+import { deleteAt, isCompleteDraft, moveCursor, toSlots, typeLetterAt } from './draft';
+import { hapticError, hapticSubmit } from './haptics';
 import { styles as s } from './styles';
 
 type Props = {
@@ -31,6 +33,7 @@ const resultReasons = {
 export function LiveDuel({ state, deadline, tileSize, pending, restoring, pendingMessage, error, clearError, onSubmit, onRefresh, onDone }: Props) {
   const [now, setNow] = useState(Date.now);
   const [draft, setDraft] = useState('');
+  const [cursor, setCursor] = useState(0);
   const [message, setMessage] = useState('');
   const retry = useRef<{ id: string; word: string; attempt: number } | null>(null);
   const submitting = useRef(false);
@@ -76,26 +79,44 @@ export function LiveDuel({ state, deadline, tileSize, pending, restoring, pendin
     if (acceptedByPush) {
       retry.current = null;
       setDraft('');
+      setCursor(0);
     }
     if (key !== 'ENTER') {
       if (retry.current) {
+        hapticError();
         setMessage('Press ENTER to retry your last guess.');
         return;
       }
-      setDraft((word) => key === 'DELETE' ? word.slice(0, -1) : word.length < 5 ? word + key : word);
+      if (key === 'DELETE') {
+        const { nextCurrent, nextCursor } = deleteAt(draft, cursor);
+        setDraft(nextCurrent);
+        setCursor(nextCursor);
+      } else {
+        const { nextCurrent, nextCursor } = typeLetterAt(draft, cursor, key);
+        setDraft(nextCurrent);
+        setCursor(nextCursor);
+      }
       return;
     }
-    if (acceptedByPush || draft.length !== 5) {
+    if (acceptedByPush || !isCompleteDraft(draft)) {
+      hapticError();
       setMessage('Enter all five letters first.');
       return;
     }
-    const submission = retry.current ?? { id: randomUUID(), word: draft, attempt };
+    const word = toSlots(draft);
+    const submission = retry.current ?? { id: randomUUID(), word, attempt };
     retry.current = submission;
     submitting.current = true;
     try {
       const result = await onSubmit(state.matchId, submission.id, submission.word);
       if (result !== 'unknown') retry.current = null;
-      if (result === 'accepted') setDraft('');
+      if (result === 'accepted') {
+        hapticSubmit();
+        setDraft('');
+        setCursor(0);
+      } else if (result === 'rejected') {
+        hapticError();
+      }
     } finally {
       submitting.current = false;
     }
@@ -124,17 +145,32 @@ export function LiveDuel({ state, deadline, tileSize, pending, restoring, pendin
       </View>
       <View style={s.gameBoardArea}>
         <View style={s.boardWrap}>
-          <Board guesses={state.guesses} current={outOfAttempts || acceptedByPush ? '' : draft} tileSize={tileSize} />
+          <Board
+            guesses={state.guesses}
+            current={outOfAttempts || acceptedByPush ? '' : draft}
+            cursor={outOfAttempts || acceptedByPush || editingLocked ? undefined : cursor}
+            onSelectTile={editingLocked ? undefined : (col) => setCursor(col)}
+            tileSize={tileSize}
+          />
         </View>
         <View style={[s.messageBox, s.matchMessageBox]}>
           <Text accessibilityLiveRegion="polite" style={error ? s.error : s.body}>{status || ' '}</Text>
         </View>
       </View>
-      {!outOfAttempts && remaining > 0 && <Keypad guesses={state.guesses} onKey={(key) => { void onKey(key); }} />}
+      {!outOfAttempts && remaining > 0 ? (
+        <Keypad
+          guesses={state.guesses}
+          cursor={cursor}
+          onMoveCursor={(delta) => setCursor((c) => moveCursor(c, delta))}
+          feedback={<GuessFeedback guesses={state.guesses} />}
+          onKey={(key) => { void onKey(key); }}
+        />
+      ) : (
+        <GuessFeedback guesses={state.guesses} inline />
+      )}
       {remaining === 0 && error && (
         <Button label="Check result" disabled={pending || restoring} onPress={() => { void onRefresh(state.matchId); }} />
       )}
-      <GuessFeedback guesses={state.guesses} />
     </>
   );
 }

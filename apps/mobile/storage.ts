@@ -52,7 +52,7 @@ function isSoloGame(value: unknown): value is SoloGame {
   return isObject(value) && typeof value.answer === 'string' && /^[A-Z]{5}$/.test(value.answer) &&
     typeof value.dictionaryVersion === 'string' && value.dictionaryVersion.length > 0 &&
     isGuesses(value.guesses) && value.guesses.length < 6 &&
-    typeof value.current === 'string' && /^[A-Z]{0,5}$/.test(value.current);
+    typeof value.current === 'string' && /^[A-Z ]{0,5}$/.test(value.current);
 }
 
 type LegacyRecord = Pick<SoloRecord, 'mode' | 'outcome' | 'guesses' | 'answer'>;

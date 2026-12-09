@@ -19,9 +19,10 @@ export const styles = StyleSheet.create({
   },
   gamePage: {
     paddingHorizontal: 20,
+    paddingBottom: 20,
   },
   matchPage: {
-    paddingBottom: 8,
+    paddingBottom: 12,
   },
 
   modeCopy: { flex: 1 },
@@ -91,7 +92,7 @@ export const styles = StyleSheet.create({
     borderRadius: 8,
     shadowColor: C.ink,
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.12,
+    shadowOpacity: 0.1,
     shadowRadius: 3,
     elevation: 2,
   },
@@ -99,7 +100,7 @@ export const styles = StyleSheet.create({
   homeModes: {
     borderTopWidth: 1.5,
     borderColor: C.line,
-    gap: 2,
+    gap: 4,
   },
   homeMode: {
     flexDirection: 'row',
@@ -112,24 +113,6 @@ export const styles = StyleSheet.create({
     borderRadius: 10,
     minHeight: 72,
     marginVertical: 2,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  navButtonContainer: {
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  navFill: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    left: 0,
-    backgroundColor: C.green,
-    borderRadius: 10,
-  },
-  homeModeActive: {
-    backgroundColor: C.green,
-    borderColor: C.green,
   },
   homeModePressed: {
     backgroundColor: C.soft,
@@ -138,9 +121,7 @@ export const styles = StyleSheet.create({
     borderRadius: 8,
   },
   homeModeText: { fontSize: 18, color: C.ink, fontWeight: '700' },
-  homeModeTextActive: { color: C.white },
   homeActionArrow: { color: C.accent, fontSize: 20, fontWeight: '700' },
-  homeActionArrowActive: { color: C.white },
   homeLinks: {
     paddingHorizontal: 28,
     paddingBottom: 28,
@@ -158,20 +139,9 @@ export const styles = StyleSheet.create({
     paddingVertical: 14,
     backgroundColor: C.white,
     marginTop: 8,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  homeFooterActive: {
-    backgroundColor: C.green,
-    borderColor: C.green,
-  },
-  homeFooterPressed: {
-    opacity: 0.6,
   },
   homeFooterText: { color: C.ink, fontSize: 14, fontWeight: '700' },
-  homeFooterTextActive: { color: C.white },
   homeFooterArrow: { color: C.accent, fontSize: 18, fontWeight: '700' },
-  homeFooterArrowActive: { color: C.white },
 
   // Header & Navigation
   header: {
@@ -277,7 +247,7 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 16,
   },
   buttonPressed: {
-    backgroundColor: '#1E4432',
+    backgroundColor: '#2E5944',
     transform: [{ translateY: 1 }],
   },
   buttonSecondary: {
@@ -304,7 +274,7 @@ export const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderWidth: 1.5,
-    borderColor: '#C2C8BE',
+    borderColor: '#CFD5CB',
     borderRadius: 6,
     backgroundColor: C.white,
     alignItems: 'center',
@@ -312,8 +282,27 @@ export const styles = StyleSheet.create({
   },
   tileFilled: {
     borderColor: C.ink,
-    borderWidth: 2,
+    borderWidth: 2.2,
     backgroundColor: C.white,
+  },
+  tileActiveCursor: {
+    borderColor: C.accent,
+    borderWidth: 2.2,
+  },
+  cursorBar: {
+    position: 'absolute',
+    width: 2,
+    height: '48%',
+    borderRadius: 1,
+    backgroundColor: C.accent,
+  },
+  cursorUnderline: {
+    position: 'absolute',
+    bottom: 5,
+    width: '44%',
+    height: 2.5,
+    borderRadius: 2,
+    backgroundColor: C.accent,
   },
   tileSmall: { width: 13, height: 13, borderWidth: 1, borderRadius: 2 },
   tileJournal: { width: 20, height: 20 },
@@ -322,12 +311,9 @@ export const styles = StyleSheet.create({
   tileAbsent: { backgroundColor: C.gray, borderColor: C.gray },
   tileLetter: { fontSize: 24, fontWeight: '800', color: C.ink },
   tileLetterMarked: { color: C.white },
-  tileGlyph: { position: 'absolute', top: 0, right: 2, color: C.white, fontSize: 9, fontWeight: '800', includeFontPadding: false },
-  tileGlyphCentered: { position: 'relative', top: undefined, right: undefined },
-  tileGlyphSmall: { fontSize: 8 },
 
   messageBox: {
-    minHeight: 36,
+    minHeight: 30,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 8,
@@ -335,11 +321,59 @@ export const styles = StyleSheet.create({
   matchMessageBox: {
     minHeight: 24,
   },
-  error: { color: '#9E2A2B', fontSize: 13, fontWeight: '600' },
+  error: { color: '#B53839', fontSize: 13, fontWeight: '600' },
 
-  // Keypad
-  keypad: { gap: 6, marginTop: 6 },
-  keyRow: { flexDirection: 'row', justifyContent: 'center', gap: 5 },
+  // Keypad & Utility Bar
+  keypadWrap: {
+    width: '100%',
+    maxWidth: 420,
+    alignSelf: 'center',
+    marginTop: 4,
+  },
+  keypadUtilityBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 36,
+    marginBottom: 6,
+  },
+  feedbackSlot: {
+    flex: 1,
+    minHeight: 34,
+    justifyContent: 'center',
+    alignItems: 'flex-start',
+  },
+  cursorArrows: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  cursorKey: {
+    width: 38,
+    height: 32,
+    borderRadius: 6,
+    backgroundColor: C.keyBg,
+    borderBottomWidth: 2,
+    borderBottomColor: C.keyBorder,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cursorKeyPressed: {
+    backgroundColor: C.keyActive,
+    transform: [{ translateY: 1 }],
+    borderBottomWidth: 1,
+  },
+  cursorKeyDisabled: {
+    opacity: 0.4,
+  },
+  cursorKeyText: {
+    fontWeight: '700',
+    fontSize: 16,
+    lineHeight: 18,
+    color: C.ink,
+  },
+  keypad: { gap: 6 },
+  keyRow: { flexDirection: 'row', justifyContent: 'center', gap: 4 },
   key: {
     flex: 1,
     maxWidth: 39,
@@ -350,21 +384,86 @@ export const styles = StyleSheet.create({
     borderBottomColor: C.keyBorder,
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 2,
   },
   keyPressed: {
     backgroundColor: C.keyActive,
     transform: [{ translateY: 1.5 }],
     borderBottomWidth: 1,
   },
-  keyWide: { flex: 1.4, maxWidth: 58 },
+  keyWide: { flex: 1.65, maxWidth: 66, paddingHorizontal: 4 },
   keyText: { fontWeight: '700', fontSize: 14, color: C.ink },
-  keyTextWide: { fontSize: 11 },
+  keyTextWide: { fontSize: 10.5, letterSpacing: -0.2 },
 
-  feedback: { alignItems: 'center', marginTop: 4 },
-  feedbackButton: { minHeight: 38, justifyContent: 'center', paddingHorizontal: 12 },
-  feedbackButtonPressed: { opacity: 0.6 },
-  feedbackButtonText: { color: C.accent, fontSize: 12, fontWeight: '600' },
-  feedbackText: { color: C.ink, fontSize: 13, lineHeight: 19, marginBottom: 8 },
+  // Feedback Button & Popup Modal
+  feedbackInline: { alignItems: 'center', marginTop: 12 },
+  feedbackButton: {
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  feedbackButtonPressed: { backgroundColor: C.soft },
+  feedbackButtonText: { color: C.accent, fontSize: 12.5, fontWeight: '700' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(39, 48, 42, 0.42)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 380,
+    maxHeight: '75%',
+    backgroundColor: C.white,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: C.line,
+    padding: 20,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderColor: C.line,
+    marginBottom: 8,
+  },
+  modalTitle: {
+    color: C.ink,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  modalClose: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: C.soft,
+  },
+  modalClosePressed: {
+    opacity: 0.7,
+  },
+  modalCloseText: {
+    color: C.ink,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  modalRow: {
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderColor: C.soft,
+  },
+  modalGuessWord: {
+    color: C.ink,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 1.5,
+    marginBottom: 3,
+  },
+  feedbackText: { color: C.muted, fontSize: 13, lineHeight: 19 },
 
   // Duel Match Bar
   matchBar: {
@@ -394,7 +493,7 @@ export const styles = StyleSheet.create({
   connected: { color: C.green, fontSize: 10 },
   opponentHint: { color: C.muted, fontSize: 9, marginTop: 2 },
 
-  // Result Screen (Clean, Apple/Linear style)
+  // Result Screen
   resultContent: {
     alignItems: 'flex-start',
     paddingTop: 16,
@@ -439,6 +538,12 @@ export const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 4,
     marginTop: 6,
+  },
+  wordDefinition: {
+    color: C.muted,
+    fontSize: 14,
+    lineHeight: 21,
+    marginTop: 10,
   },
   resultGridPreview: {
     alignSelf: 'center',
@@ -507,7 +612,7 @@ export const styles = StyleSheet.create({
     overflow: 'hidden',
     fontWeight: '800',
   },
-  readyTagOn: { color: C.green, backgroundColor: '#E0EDE4' },
+  readyTagOn: { color: C.green, backgroundColor: C.accentLight },
   lobbyActions: { marginTop: 24 },
   demoButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   demoButtonText: { color: C.accent, fontSize: 13, fontWeight: '700' },
@@ -547,10 +652,19 @@ export const styles = StyleSheet.create({
   },
   journalBoard: { paddingVertical: 4 },
   journalAnswer: {
-    color: C.ink,
+    color: C.green,
     fontSize: 22,
     fontWeight: '800',
     letterSpacing: 1.2,
+    marginBottom: 2,
+  },
+  journalAnswerFallback: {
+    color: C.ink,
+  },
+  journalDefinition: {
+    color: C.muted,
+    fontSize: 13,
+    lineHeight: 18,
     marginBottom: 4,
   },
   journalMode: { color: C.ink, fontSize: 16, fontWeight: '700' },
@@ -565,14 +679,14 @@ export const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: 'rgba(26, 33, 29, 0.94)',
+    backgroundColor: 'rgba(34, 43, 38, 0.90)',
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 999,
     padding: 24,
   },
   countdownPhrase: {
-    color: '#ECE8DF',
+    color: C.bg,
     fontSize: 22,
     fontWeight: '700',
     letterSpacing: -0.3,

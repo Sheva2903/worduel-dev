@@ -29,7 +29,7 @@ test('SQLite restores nickname, an in-progress game and a completed journal atom
     const storage = sqliteStorage(databaseAdapter(db));
     assert.deepEqual(loadData(storage, randomUUID), emptyData());
 
-    const game = { answer: 'APPLE', dictionaryVersion: 'test-1', guesses: [guess], current: 'SL' };
+    const game = { answer: 'APPLE', dictionaryVersion: 'test-1', guesses: [guess], current: 'S L' };
     const active = { ...emptyData(), nickname: 'Ada', activeSolo: game };
     saveData(storage, active);
     db.close();

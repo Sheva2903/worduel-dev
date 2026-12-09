@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
   Alert,
   Animated,
@@ -18,6 +18,8 @@ import { StatusBar } from 'expo-status-bar';
 import { randomUUID } from 'expo-crypto';
 import { evaluateGuess, type Guess } from './game';
 import { Board, Button, GuessFeedback, Header, Keypad } from './components';
+import { deleteAt, initialCursor, isCompleteDraft, moveCursor, toSlots, typeLetterAt } from './draft';
+import { hapticError, hapticKeyTap, hapticSubmit, hapticSuccess } from './haptics';
 import { colors as C } from './theme';
 import { styles as s } from './styles';
 import { demoAnswer, demoWords } from './prototypeData';
@@ -27,7 +29,12 @@ import { useJournal } from './journalClient';
 import { displayDate, mergeJournal, outcomeLabel, type JournalRecord } from './journal';
 import { useLobby } from './useLobby';
 import { LiveDuel } from './LiveDuel';
-import { answers, validWords as soloWords, dictionaryVersion as soloDictionaryVersion } from '@worduel/shared/dictionary';
+import {
+  answers,
+  dictionaryVersion as soloDictionaryVersion,
+  getWordDefinition,
+  validWords as soloWords,
+} from '@worduel/shared/dictionary';
 
 type Screen =
   | 'home'
@@ -42,39 +49,67 @@ type Screen =
   | 'journalEntry';
 type Outcome = 'win' | 'loss' | 'draw';
 
-// Animated navigation button with green wipe fill from left to right
+// Uniform green fill navigation button with a smooth pre-navigation pause
 function AnimatedNavButton({
   label,
   onPress,
+  navLocked,
   isFooter = false,
 }: {
   label: string;
   onPress: () => void;
+  navLocked: MutableRefObject<boolean>;
   isFooter?: boolean;
 }) {
   const fillAnim = useRef(new Animated.Value(0)).current;
+  const navTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  function handleIn() {
+  useEffect(() => {
+    return () => {
+      if (navTimer.current) clearTimeout(navTimer.current);
+    };
+  }, []);
+
+  function animateTo(target: number, duration: number) {
     Animated.timing(fillAnim, {
-      toValue: 1,
-      duration: 260,
-      easing: Easing.linear,
+      toValue: target,
+      duration,
+      easing: Easing.out(Easing.quad),
       useNativeDriver: false,
     }).start();
+  }
+
+  function handleIn() {
+    if (navLocked.current) return;
+    animateTo(1, 180);
   }
 
   function handleOut() {
-    Animated.timing(fillAnim, {
-      toValue: 0,
-      duration: 200,
-      easing: Easing.linear,
-      useNativeDriver: false,
-    }).start();
+    if (navLocked.current) return;
+    animateTo(0, 160);
   }
 
-  const fillWidth = fillAnim.interpolate({
+  function handlePress() {
+    if (navLocked.current) return;
+    navLocked.current = true;
+    hapticKeyTap();
+    animateTo(1, 180);
+    navTimer.current = setTimeout(() => {
+      navTimer.current = null;
+      navLocked.current = false;
+      fillAnim.setValue(0);
+      onPress();
+    }, 600);
+  }
+
+  const backgroundColor = fillAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: ['0%', '100%'],
+    outputRange: [isFooter ? C.white : C.bg, C.green],
+  });
+
+  const borderColor = fillAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [C.line, C.green],
   });
 
   const textColor = fillAnim.interpolate({
@@ -90,37 +125,36 @@ function AnimatedNavButton({
   return (
     <Pressable
       accessibilityRole="button"
-      onPress={onPress}
+      onPress={handlePress}
       onPressIn={handleIn}
       onPressOut={handleOut}
       // @ts-ignore react-native-web supports onHoverIn & onHoverOut
       onHoverIn={handleIn}
       onHoverOut={handleOut}
-      style={[
-        isFooter ? s.homeFooter : s.homeMode,
-        s.navButtonContainer,
-      ]}
     >
       <Animated.View
-        pointerEvents="none"
-        style={[s.navFill, { width: fillWidth }]}
-      />
-      <Animated.Text
         style={[
-          isFooter ? s.homeFooterText : s.homeModeText,
-          { color: textColor, zIndex: 1 },
+          isFooter ? s.homeFooter : s.homeMode,
+          { backgroundColor, borderColor },
         ]}
       >
-        {label}
-      </Animated.Text>
-      <Animated.Text
-        style={[
-          isFooter ? s.homeFooterArrow : s.homeActionArrow,
-          { color: arrowColor, zIndex: 1 },
-        ]}
-      >
-        →
-      </Animated.Text>
+        <Animated.Text
+          style={[
+            isFooter ? s.homeFooterText : s.homeModeText,
+            { color: textColor },
+          ]}
+        >
+          {label}
+        </Animated.Text>
+        <Animated.Text
+          style={[
+            isFooter ? s.homeFooterArrow : s.homeActionArrow,
+            { color: arrowColor },
+          ]}
+        >
+          →
+        </Animated.Text>
+      </Animated.View>
     </Pressable>
   );
 }
@@ -133,6 +167,7 @@ export default function App() {
   const [mode, setMode] = useState<'solo' | 'match'>('solo');
   const [guesses, setGuesses] = useState<Guess[]>([]);
   const [current, setCurrent] = useState('');
+  const [cursor, setCursor] = useState(0);
   const [message, setMessage] = useState('');
   const [code, setCode] = useState('');
   const lobby = useLobby();
@@ -143,6 +178,7 @@ export default function App() {
     dictionaryVersion: string;
   } | null>(null);
   const finishing = useRef(false);
+  const navLocked = useRef(false);
   const answer = mode === 'solo' ? (soloPuzzle?.answer ?? '') : demoAnswer;
 
   const [soloRecords, setSoloRecords] = useState<SoloRecord[]>([]);
@@ -180,6 +216,7 @@ export default function App() {
       setHasSolo(data.activeSolo !== null);
       if (data.activeSolo) {
         setSoloSnapshot({ guesses: data.activeSolo.guesses, current: data.activeSolo.current });
+        setCursor(initialCursor(data.activeSolo.current));
       }
       setStorageError('');
       setStorageReady(true);
@@ -290,6 +327,7 @@ export default function App() {
     setMode(nextMode);
     setGuesses([]);
     setCurrent('');
+    setCursor(0);
     setMessage('');
     setSeconds(300);
     if (nextMode === 'solo') setHasSolo(true);
@@ -330,41 +368,49 @@ export default function App() {
     const activeGuesses = solo?.guesses ?? guesses;
     const activeCurrent = solo?.current ?? current;
     if (activeGuesses.length >= 6) {
+      hapticError();
       setMessage('No attempts left. Your opponent is still playing.');
       return;
     }
     if (key !== 'ENTER') {
-      if (mode === 'match') {
-        setCurrent((value) => key === 'DELETE' ? value.slice(0, -1) : (value.length < 5 ? value + key : value));
-        return;
-      }
-      const nextCurrent = key === 'DELETE' ? activeCurrent.slice(0, -1) : (activeCurrent.length < 5 ? activeCurrent + key : activeCurrent);
-      if (nextCurrent !== activeCurrent && !saveSoloProgress(activeGuesses, nextCurrent)) return;
+      const { nextCurrent, nextCursor } =
+        key === 'DELETE'
+          ? deleteAt(activeCurrent, cursor)
+          : typeLetterAt(activeCurrent, cursor, key);
+      if (mode === 'solo' && nextCurrent !== activeCurrent && !saveSoloProgress(activeGuesses, nextCurrent)) return;
       setCurrent(nextCurrent);
+      setCursor(nextCursor);
       return;
     }
-    if (activeCurrent.length !== 5) {
+    if (!isCompleteDraft(activeCurrent)) {
+      hapticError();
       setMessage('Enter all five letters first.');
       return;
     }
-    if (!(mode === 'solo' ? soloWords : demoWords).has(activeCurrent)) {
+    const word = toSlots(activeCurrent);
+    if (!(mode === 'solo' ? soloWords : demoWords).has(word)) {
+      hapticError();
       setMessage('Word not found. Try another word.');
       return;
     }
 
+    if (word === answer) hapticSuccess();
+    else hapticSubmit();
+
     const next = [
       ...activeGuesses,
-      { word: activeCurrent, marks: evaluateGuess(activeCurrent, answer) },
+      { word, marks: evaluateGuess(word, answer) },
     ];
     if (mode === 'solo') {
-      if (activeCurrent === answer || next.length === 6) {
-        if (!finish(activeCurrent === answer ? 'win' : 'loss', next)) return;
+      if (word === answer || next.length === 6) {
+        if (!finish(word === answer ? 'win' : 'loss', next)) return;
       } else if (!saveSoloProgress(next, '')) return;
     }
     setGuesses(next);
     setCurrent('');
+    setCursor(0);
 
-    if (mode === 'match' && current === answer) {
+    if (mode === 'match' && word === answer) {
       finishing.current = true;
       setTimeout(() => finish('win', next), 1200);
     } else if (mode === 'match' && next.length === 6) {
@@ -393,6 +439,12 @@ export default function App() {
       if (e.key === 'Enter') {
         e.preventDefault();
         onKeyRef.current('ENTER');
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCursor((c) => moveCursor(c, -1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setCursor((c) => moveCursor(c, 1));
       } else if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
         onKeyRef.current('DELETE');
@@ -413,6 +465,7 @@ export default function App() {
     }
     setGuesses(soloSnapshot.guesses);
     setCurrent(soloSnapshot.current);
+    setCursor(initialCursor(soloSnapshot.current));
     setMode('solo');
     setScreen('solo');
   }
@@ -459,7 +512,7 @@ export default function App() {
           36,
           Math.min(
             (Math.min(width, 480) - 60) / 5,
-            (height - 300) / 6,
+            (height - 320) / 6,
             62,
           ),
         );
@@ -544,10 +597,12 @@ export default function App() {
                 <View style={s.homeModes}>
                   <AnimatedNavButton
                     label={hasSolo ? 'Continue solo' : 'Play solo'}
+                    navLocked={navLocked}
                     onPress={continueSolo}
                   />
                   <AnimatedNavButton
                     label="Play with a friend"
+                    navLocked={navLocked}
                     onPress={() => {
                       setMessage('');
                       setScreen('multiplayer');
@@ -558,6 +613,7 @@ export default function App() {
               <View style={s.homeLinks}>
                 <AnimatedNavButton
                   label="Your puzzle journal"
+                  navLocked={navLocked}
                   isFooter
                   onPress={() => setScreen('stats')}
                 />
@@ -760,6 +816,8 @@ export default function App() {
                   <Board
                     guesses={guesses}
                     current={current}
+                    cursor={guesses.length < 6 ? cursor : undefined}
+                    onSelectTile={guesses.length < 6 ? (col) => setCursor(col) : undefined}
                     tileSize={tileSize}
                   />
                 </View>
@@ -774,8 +832,13 @@ export default function App() {
                   </Text>
                 </View>
               </View>
-              <Keypad guesses={guesses} onKey={onKey} />
-              <GuessFeedback guesses={guesses} />
+              <Keypad
+                guesses={guesses}
+                cursor={cursor}
+                onMoveCursor={(delta) => setCursor((c) => moveCursor(c, delta))}
+                feedback={<GuessFeedback guesses={guesses} />}
+                onKey={onKey}
+              />
               {screen === 'match' && guesses.length === 6 && (
                 <Button
                   secondary
@@ -810,6 +873,9 @@ export default function App() {
                 <View style={s.resultWord}>
                   <Text style={s.resultWordLabel}>ANSWER</Text>
                   <Text style={s.resultWordText}>{answer}</Text>
+                  {!!getWordDefinition(answer) && (
+                    <Text style={s.wordDefinition}>{getWordDefinition(answer)}</Text>
+                  )}
                 </View>
                 <View style={s.resultGridPreview}>
                   <Board guesses={guesses} compact journal />
@@ -859,25 +925,35 @@ export default function App() {
                   </View>
                 )}
                 {records.length ? (
-                  records.map((record) => (
-                    <Pressable
-                      key={`${record.mode}:${record.id}`}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${record.mode === 'solo' ? 'Solo practice' : 'Private duel'}, ${outcomeLabel(record.outcome)}, ${displayDate(record)}. View game.`}
-                      onPress={() => {
-                        setSelectedRecord(record);
-                        setScreen('journalEntry');
-                      }}
-                      style={({ pressed }) => [s.historyRow, pressed && s.homeModePressed]}
-                    >
-                      {record.guesses && <View style={s.journalBoard}><Board guesses={record.guesses} compact journal /></View>}
-                      <View style={s.modeCopy}>
-                        <Text style={s.journalAnswer}>{record.answer ?? (record.mode === 'solo' ? 'Solo practice' : 'Private duel')}</Text>
-                        {record.answer && <Text style={s.journalMode}>{record.mode === 'solo' ? 'Solo practice' : 'The duel'}</Text>}
-                        <Text style={s.journalMeta}>{outcomeLabel(record.outcome)} · {displayDate(record)}</Text>
-                      </View>
-                    </Pressable>
-                  ))
+                  records.map((record) => {
+                    const definition = getWordDefinition(record.answer);
+                    return (
+                      <Pressable
+                        key={`${record.mode}:${record.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${record.mode === 'solo' ? 'Solo practice' : 'Private duel'}, ${outcomeLabel(record.outcome)}, ${displayDate(record)}. View game.`}
+                        onPress={() => {
+                          setSelectedRecord(record);
+                          setScreen('journalEntry');
+                        }}
+                        style={({ pressed }) => [s.historyRow, pressed && s.homeModePressed]}
+                      >
+                        {record.guesses && <View style={s.journalBoard}><Board guesses={record.guesses} compact journal /></View>}
+                        <View style={s.modeCopy}>
+                          <Text style={[s.journalAnswer, !record.answer && s.journalAnswerFallback]}>
+                            {record.answer ?? (record.mode === 'solo' ? 'Solo practice' : 'Private duel')}
+                          </Text>
+                          {!!definition && (
+                            <Text numberOfLines={1} style={s.journalDefinition}>
+                              {definition}
+                            </Text>
+                          )}
+                          {record.answer && <Text style={s.journalMode}>{record.mode === 'solo' ? 'Solo practice' : 'The duel'}</Text>}
+                          <Text style={s.journalMeta}>{outcomeLabel(record.outcome)} · {displayDate(record)}</Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })
                 ) : journal.status !== 'loading' && (
                   <View style={s.empty}>
                     <Text style={s.emptyTitle}>No games yet.</Text>
@@ -906,13 +982,16 @@ export default function App() {
                 {selectedRecord.guesses && (
                   <>
                     <View style={s.boardWrap}><Board guesses={selectedRecord.guesses} /></View>
-                    <GuessFeedback guesses={selectedRecord.guesses} />
+                    <GuessFeedback guesses={selectedRecord.guesses} inline />
                   </>
                 )}
                 {selectedRecord.answer && (
                   <View style={s.resultWord}>
                     <Text style={s.resultWordLabel}>ANSWER</Text>
                     <Text style={s.resultWordText}>{selectedRecord.answer}</Text>
+                    {!!getWordDefinition(selectedRecord.answer) && (
+                      <Text style={s.wordDefinition}>{getWordDefinition(selectedRecord.answer)}</Text>
+                    )}
                   </View>
                 )}
               </View>
