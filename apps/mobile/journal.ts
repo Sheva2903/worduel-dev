@@ -23,7 +23,7 @@ export function mergeJournal(local: SoloRecord[], online: HistoryEntry[], previe
 }
 
 export function outcomeLabel(outcome: JournalRecord['outcome']) {
-  return outcome === 'no_winner' ? 'No winner' : { win: 'Win', loss: 'Loss', draw: 'Draw' }[outcome];
+  return outcome === 'no_winner' ? 'No winner' : { win: 'Win', loss: 'Loss', draw: 'Deuce' }[outcome];
 }
 
 export function duelSummaryLabel(record: JournalRecord): string | null {
@@ -34,6 +34,9 @@ export function duelSummaryLabel(record: JournalRecord): string | null {
       return `Solved in ${record.winnerGuesses} ${unit}${record.opponentNickname ? ` vs ${record.opponentNickname}` : ''}`;
     }
     return `${record.winnerNickname} solved in ${record.winnerGuesses} ${unit}`;
+  }
+  if (record.outcome === 'draw') {
+    return `Neither player solved${record.opponentNickname ? ` · vs ${record.opponentNickname}` : ''}`;
   }
   return record.opponentNickname ? `vs ${record.opponentNickname}` : null;
 }

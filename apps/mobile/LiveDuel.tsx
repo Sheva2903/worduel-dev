@@ -26,21 +26,21 @@ type Props = {
 const resultBadges = {
   win: 'WIN',
   loss: 'LOSS',
-  draw: 'DRAW',
+  draw: 'DEUCE',
   no_winner: 'NO WINNER',
 };
 
 const resultTitles = {
   win: 'You won',
   loss: 'Your opponent won',
-  draw: 'The duel ended in a draw',
+  draw: 'Deuce — it’s a tie',
   no_winner: 'Duel ended without a winner',
 };
 
 const resultReasons = {
   solved: 'The winning word was found.',
-  exhausted: 'Both players used all six attempts. The server compared the best guesses.',
-  deadline: 'Time expired. The server compared the best guesses.',
+  exhausted: 'Both players used all six attempts without solving the word.',
+  deadline: 'Time expired before either player solved the word.',
   forfeit: 'A player’s reconnect window expired.',
   abandoned: 'Both players disconnected.',
 };

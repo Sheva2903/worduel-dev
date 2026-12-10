@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { answers, dictionaryVersion, validWords } from '@worduel/shared/dictionary';
-import { checkGuess, compareBestGuesses, DUEL_DURATION_MS, evaluateGuess, MAX_ATTEMPTS } from '@worduel/shared/game';
+import { checkGuess, DUEL_DURATION_MS, evaluateGuess, MAX_ATTEMPTS } from '@worduel/shared/game';
 import type { ActiveMatch, ClosedLobby, ErrorCode, Guess, GuessResult, Lobby, MatchResult, Snapshot } from '@worduel/shared';
 import { withTransaction } from './db.js';
 
@@ -101,15 +101,9 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
     Object.assign(match, { outcome, winner_id: winnerId, finished_at: at });
   }
 
-  function bestPlayer(guesses: StoredGuess[], first: Participant, second: Participant): string | null {
-    const score = compareBestGuesses(boardFor(guesses, first.guest_id), boardFor(guesses, second.guest_id));
-    return score > 0 ? first.guest_id : score < 0 ? second.guest_id : null;
-  }
-
   async function finishEnding(client: PoolClient, room: Room, match: Match, participants: Participant[], ending: Ending) {
     const guesses = await guessesIn(client, match.id);
-    const winner = ending.reason === 'deadline' ? bestPlayer(guesses, participants[0], participants[1]) : ending.winner;
-    await finish(client, room, match, ending.reason, winner, new Date(ending.at));
+    await finish(client, room, match, ending.reason, ending.winner, new Date(ending.at));
     return updatesFor(participants, (id) => matchView(room, match, participants, guesses, id));
   }
 
@@ -435,7 +429,7 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
       if (word === match.target) {
         await finish(client, room, match, 'solved', actor.playerId, new Date(acceptedAt));
       } else if (guesses.length === 2 * MAX_ATTEMPTS) {
-        await finish(client, room, match, 'exhausted', bestPlayer(guesses, participants[0], participants[1]), new Date(acceptedAt));
+        await finish(client, room, match, 'exhausted', null, new Date(acceptedAt));
       } else {
         await bump(client, room);
       }

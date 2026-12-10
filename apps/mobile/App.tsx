@@ -24,7 +24,8 @@ import { colors as C } from './theme';
 import { styles as s } from './styles';
 import { demoAnswer, demoWords } from './prototypeData';
 import { openStorage } from './persistence';
-import { loadData, saveData, type SoloRecord, type SavedData, type Storage } from './storage';
+import { emptyData, loadData, saveData, type SoloRecord, type SavedData, type Storage } from './storage';
+import { guestSessionStore } from './guestSessionStorage';
 import { useJournal } from './journalClient';
 import { displayDate, duelSummaryLabel, mergeJournal, outcomeLabel, type JournalRecord } from './journal';
 import { useLobby } from './useLobby';
@@ -478,6 +479,43 @@ function WorduelApp() {
     setScreen('solo');
   }
 
+  function resetLocalData() {
+    const runReset = async () => {
+      const fresh = emptyData();
+      if (!persist(fresh)) return;
+      if (Platform.OS !== 'web') {
+        await guestSessionStore.remove().catch(() => {});
+      }
+      setNickname(fresh.nickname);
+      setNameInput(fresh.nickname);
+      setSoloRecords([]);
+      setPreviewRecords([]);
+      setSoloPuzzle(null);
+      setHasSolo(false);
+      setSoloSnapshot({ guesses: [], current: '' });
+      setGuesses([]);
+      setCurrent('');
+      setCursor(0);
+      setSelectedRecord(null);
+      setMessage('');
+      setScreen('home');
+    };
+    if (Platform.OS === 'web') {
+      if (globalThis.confirm('Reset local data? This clears your nickname, solo progress, local journal, and guest session.')) {
+        void runReset();
+      }
+    } else {
+      Alert.alert(
+        'Reset local data?',
+        'This clears your nickname, saved solo progress, local journal, and guest session on this device.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Reset', style: 'destructive', onPress: () => { void runReset(); } },
+        ],
+      );
+    }
+  }
+
   function resetSolo() {
     if (!hasSolo) {
       startGame('solo');
@@ -669,6 +707,19 @@ function WorduelApp() {
                     setNickname(nextNickname);
                     setScreen('home');
                   }}
+                />
+                <View style={s.divider}>
+                  <View style={s.dividerLine} />
+                  <Text style={s.dividerText}>DEVICE DATA</Text>
+                  <View style={s.dividerLine} />
+                </View>
+                <Text style={s.body}>
+                  Clear saved solo games, local journal, and guest account on this device to start fresh.
+                </Text>
+                <Button
+                  label="Reset local data"
+                  secondary
+                  onPress={resetLocalData}
                 />
               </View>
             </>
@@ -873,7 +924,7 @@ function WorduelApp() {
                     {outcome === 'win'
                       ? 'WIN'
                       : outcome === 'draw'
-                        ? 'DRAW'
+                        ? 'DEUCE'
                         : 'NOT SOLVED'}
                   </Text>
                 </View>
@@ -881,7 +932,7 @@ function WorduelApp() {
                   {outcome === 'win'
                     ? `Solved in ${guesses.length} ${guesses.length === 1 ? 'guess' : 'guesses'}`
                     : outcome === 'draw'
-                      ? 'Evenly matched duel'
+                      ? 'Deuce — it’s a tie'
                       : 'Not solved'}
                 </Text>
                 <View style={s.resultWord}>

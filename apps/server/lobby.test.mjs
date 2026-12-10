@@ -226,7 +226,7 @@ test('PostgreSQL-backed guest and duel APIs', {
       const result = success(await send(reconnected, 'state:get', { matchId }));
       assert.equal(result.phase, 'completed');
       assert.equal(result.reason, 'deadline');
-      assert.equal(result.outcome, 'win');
+      assert.equal(result.outcome, 'draw');
       assert.deepEqual(success(await send(reconnected, 'match:guess', guess)), accepted);
     });
 
@@ -256,7 +256,7 @@ test('PostgreSQL-backed guest and duel APIs', {
       assert.equal(success(await send(guest, 'state:get', { matchId })).phase, 'completed');
     });
 
-    await t.test('each player has six attempts and exhaustion scores the best individual rows', async () => {
+    await t.test('each player has six attempts and exhaustion results in a deuce when neither solves', async () => {
       now = startTime;
       const { first, second, matchId } = await pair();
       const guess = (socket, word) => send(socket, 'match:guess', { matchId, submissionId: randomUUID(), word });
@@ -266,8 +266,8 @@ test('PostgreSQL-backed guest and duel APIs', {
       const result = success(await guess(second, 'ALLEY')).state;
       assert.equal(result.phase, 'completed');
       assert.equal(result.reason, 'exhausted');
-      assert.equal(result.outcome, 'win');
-      assert.equal(success(await send(first, 'state:get', { matchId })).outcome, 'loss');
+      assert.equal(result.outcome, 'draw');
+      assert.equal(success(await send(first, 'state:get', { matchId })).outcome, 'draw');
     });
 
     await t.test('reconnect restores the board, and recorded grace survives restart before a forfeit', async () => {
