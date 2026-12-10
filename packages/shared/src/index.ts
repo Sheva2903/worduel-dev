@@ -9,9 +9,18 @@ export type ActiveMatch = RoomState & {
   phase: 'active'; matchId: string; serverTime: string; deadline: string;
   guesses: Guess[]; opponent: { nickname: string; connected: boolean; feedback: Mark[][] };
 };
+export type DuelPlayerSummary = {
+  nickname: string;
+  guessesCount: number;
+  solved: boolean;
+};
 export type MatchResult = RoomState & {
   phase: 'completed'; matchId: string; completedAt: string; reason: 'solved' | 'exhausted' | 'deadline' | 'forfeit' | 'abandoned';
   outcome: 'win' | 'loss' | 'draw' | 'no_winner';
+  answer: string;
+  guesses: Guess[];
+  winner?: DuelPlayerSummary;
+  opponent: DuelPlayerSummary;
 };
 export type Snapshot = Lobby | ClosedLobby | ActiveMatch | MatchResult;
 export type ErrorCode = 'UNAUTHORIZED' | 'FORBIDDEN' | 'NOT_FOUND' | 'ROOM_FULL' | 'ALREADY_IN_MATCH' |
@@ -24,7 +33,14 @@ export type SoloResultInput = { outcome: 'win' | 'loss'; completedAt: string };
 export type SoloResultReceipt = Pick<SoloResultInput, 'outcome'> & { gameId: string };
 export type HistoryEntry = { id: string } & (
   | ({ mode: 'solo' } & SoloResultInput)
-  | ({ mode: 'duel' } & Pick<MatchResult, 'outcome' | 'completedAt'>)
+  | ({ mode: 'duel' } & Pick<MatchResult, 'outcome' | 'completedAt'> & {
+      answer?: string;
+      guesses?: Guess[];
+      winnerNickname?: string;
+      winnerGuesses?: number;
+      solved?: boolean;
+      opponentNickname?: string;
+    })
 );
 export type Statistics = { gamesPlayed: number; wins: number; losses: number };
 

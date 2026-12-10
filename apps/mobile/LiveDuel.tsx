@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import type { ActiveMatch, MatchResult } from '@worduel/shared';
+import { getWordDefinition } from '@worduel/shared/dictionary';
 import { Board, Button, GuessFeedback, Header, Keypad } from './components';
 import { deleteAt, isCompleteDraft, moveCursor, toSlots, typeLetterAt } from './draft';
 import { hapticError, hapticSubmit } from './haptics';
@@ -19,9 +20,23 @@ type Props = {
   onSubmit: (matchId: string, id: string, word: string) => Promise<'accepted' | 'rejected' | 'unknown'>;
   onRefresh: (matchId: string) => Promise<boolean>;
   onDone: () => void;
+  onViewJournal?: () => void;
 };
 
-const resultTitles = { win: 'You won', loss: 'Your opponent won', draw: 'The duel ended in a draw', no_winner: 'Duel ended without a winner' };
+const resultBadges = {
+  win: 'WIN',
+  loss: 'LOSS',
+  draw: 'DRAW',
+  no_winner: 'NO WINNER',
+};
+
+const resultTitles = {
+  win: 'You won',
+  loss: 'Your opponent won',
+  draw: 'The duel ended in a draw',
+  no_winner: 'Duel ended without a winner',
+};
+
 const resultReasons = {
   solved: 'The winning word was found.',
   exhausted: 'Both players used all six attempts. The server compared the best guesses.',
@@ -30,7 +45,7 @@ const resultReasons = {
   abandoned: 'Both players disconnected.',
 };
 
-export function LiveDuel({ state, deadline, tileSize, pending, restoring, pendingMessage, error, clearError, onSubmit, onRefresh, onDone }: Props) {
+export function LiveDuel({ state, deadline, tileSize, pending, restoring, pendingMessage, error, clearError, onSubmit, onRefresh, onDone, onViewJournal }: Props) {
   const [now, setNow] = useState(Date.now);
   const [draft, setDraft] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -55,13 +70,44 @@ export function LiveDuel({ state, deadline, tileSize, pending, restoring, pendin
   }, [active, deadline, pending, restoring, remaining]);
 
   if (state.phase === 'completed') {
+    const answerDefinition = getWordDefinition(state.answer);
+    const title = state.reason === 'solved' && state.winner
+      ? state.outcome === 'win'
+        ? `Solved in ${state.winner.guessesCount} ${state.winner.guessesCount === 1 ? 'guess' : 'guesses'}`
+        : `${state.winner.nickname} solved in ${state.winner.guessesCount} ${state.winner.guessesCount === 1 ? 'guess' : 'guesses'}`
+      : resultTitles[state.outcome];
+    const ownCount = state.guesses.length;
+    const oppCount = state.opponent.guessesCount;
+    const guessSummary = `You: ${ownCount} ${ownCount === 1 ? 'guess' : 'guesses'} · ${state.opponent.nickname}: ${oppCount} ${oppCount === 1 ? 'guess' : 'guesses'}`;
+
     return (
       <>
         <Header title="Result" onBack={onDone} />
         <View style={s.resultContent}>
-          <Text style={s.resultTitle}>{resultTitles[state.outcome]}</Text>
-          <Text style={s.body}>{resultReasons[state.reason]}</Text>
-          <Button label="Back to home" onPress={onDone} />
+          <View style={s.resultBadge}>
+            <Text style={s.resultBadgeText}>{resultBadges[state.outcome]}</Text>
+          </View>
+          <Text style={s.resultTitle}>{title}</Text>
+          <Text style={[s.body, { marginBottom: 0 }]}>
+            {`${resultReasons[state.reason]}\n${guessSummary}`}
+          </Text>
+          <View style={s.resultWord}>
+            <Text style={s.resultWordLabel}>ANSWER</Text>
+            <Text style={s.resultWordText}>{state.answer}</Text>
+            {!!answerDefinition && (
+              <Text style={s.wordDefinition}>{answerDefinition}</Text>
+            )}
+          </View>
+          <View style={s.resultGridPreview}>
+            <Board guesses={state.guesses} compact journal />
+            {state.guesses.length > 0 && <GuessFeedback guesses={state.guesses} inline />}
+          </View>
+          <View style={s.resultActions}>
+            <Button label="Back to home" onPress={onDone} />
+            {onViewJournal && (
+              <Button label="View your journal" secondary onPress={onViewJournal} />
+            )}
+          </View>
         </View>
       </>
     );

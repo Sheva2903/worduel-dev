@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { HistoryEntry, SoloResultInput, SoloResultReceipt, Statistics } from '@worduel/shared';
+import type { Guess, HistoryEntry, SoloResultInput, SoloResultReceipt, Statistics } from '@worduel/shared';
 import type { Pool } from 'pg';
 import { HttpError, readJson, requireGuest, sendHttpError, sendJson } from './guest.js';
 
@@ -15,6 +15,19 @@ const completedGames = `
   END, finished_at
   FROM matches JOIN match_participants ON match_participants.match_id = matches.id
   WHERE match_participants.guest_id = $1 AND finished_at IS NOT NULL`;
+
+type HistoryRow = {
+  id: string;
+  mode: 'solo' | 'duel';
+  outcome: HistoryEntry['outcome'];
+  completedAt: Date;
+  answer: string | null;
+  guesses: Guess[] | null;
+  winnerNickname: string | null;
+  winnerGuesses: number | null;
+  solved: boolean | null;
+  opponentNickname: string | null;
+};
 
 function soloResult(input: unknown): SoloResultInput {
   if (input && typeof input === 'object' && 'outcome' in input && 'completedAt' in input &&
@@ -58,10 +71,69 @@ export async function handleHistoryRequest(pool: Pool, request: IncomingMessage,
     if (uploadPath) {
       await upload(pool, request, response, playerId, uploadPath[1]);
     } else if (path === '/history') {
-      const { rows } = await pool.query<Omit<HistoryEntry, 'completedAt'> & { completedAt: Date }>(
-        `SELECT id, mode, outcome, completed_at AS "completedAt" FROM (${completedGames}) AS games
+      const { rows } = await pool.query<HistoryRow>(
+        `SELECT id, mode, outcome, completed_at AS "completedAt",
+          answer, guesses, "winnerNickname", "winnerGuesses", solved, "opponentNickname"
+        FROM (
+          SELECT game_id AS id, 'solo' AS mode, outcome, completed_at,
+            NULL::text AS answer,
+            NULL::json AS guesses,
+            NULL::text AS "winnerNickname",
+            NULL::int AS "winnerGuesses",
+            NULL::boolean AS solved,
+            NULL::text AS "opponentNickname"
+          FROM single_player_results WHERE guest_id = $1
+          UNION ALL
+          SELECT matches.id, 'duel',
+            CASE
+              WHEN matches.outcome = 'abandoned' THEN 'no_winner'
+              WHEN matches.winner_id IS NULL THEN 'draw'
+              WHEN matches.winner_id = $1 THEN 'win'
+              ELSE 'loss'
+            END,
+            matches.finished_at,
+            matches.target AS answer,
+            COALESCE(
+              (SELECT json_agg(json_build_object('word', s.word, 'marks', s.feedback) ORDER BY s.attempt)
+               FROM submissions s WHERE s.match_id = matches.id AND s.guest_id = $1),
+              '[]'::json
+            ) AS guesses,
+            (SELECT mp.nickname FROM match_participants mp
+             WHERE mp.match_id = matches.id AND mp.guest_id = matches.winner_id) AS "winnerNickname",
+            CASE WHEN matches.winner_id IS NULL THEN NULL ELSE
+              (SELECT count(*)::int FROM submissions s
+               WHERE s.match_id = matches.id AND s.guest_id = matches.winner_id)
+            END AS "winnerGuesses",
+            (matches.outcome = 'solved') AS solved,
+            (SELECT mp.nickname FROM match_participants mp
+             WHERE mp.match_id = matches.id AND mp.guest_id <> $1 LIMIT 1) AS "opponentNickname"
+          FROM matches JOIN match_participants ON match_participants.match_id = matches.id
+          WHERE match_participants.guest_id = $1 AND matches.finished_at IS NOT NULL
+        ) AS games
         ORDER BY completed_at DESC, id`, [playerId]);
-      sendJson(response, 200, rows);
+      const history: HistoryEntry[] = rows.map((row) => {
+        if (row.mode === 'solo') {
+          return {
+            id: row.id,
+            mode: 'solo',
+            outcome: row.outcome as 'win' | 'loss',
+            completedAt: row.completedAt.toISOString(),
+          };
+        }
+        return {
+          id: row.id,
+          mode: 'duel',
+          outcome: row.outcome,
+          completedAt: row.completedAt.toISOString(),
+          ...(row.answer !== null ? { answer: row.answer } : {}),
+          ...(row.guesses !== null ? { guesses: row.guesses } : {}),
+          ...(row.winnerNickname !== null ? { winnerNickname: row.winnerNickname } : {}),
+          ...(row.winnerGuesses !== null ? { winnerGuesses: row.winnerGuesses } : {}),
+          ...(row.solved !== null ? { solved: row.solved } : {}),
+          ...(row.opponentNickname !== null ? { opponentNickname: row.opponentNickname } : {}),
+        };
+      });
+      sendJson(response, 200, history);
     } else {
       const { rows: [counts] } = await pool.query<Statistics>(`SELECT count(*)::int AS "gamesPlayed",
         (count(*) FILTER (WHERE outcome = 'win'))::int AS wins,

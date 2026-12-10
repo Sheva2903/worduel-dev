@@ -240,7 +240,17 @@ test('PostgreSQL-backed guest and duel APIs', {
       now = Date.parse(deadline);
       const { version, ...completed } = await result;
       assert.ok(version > 4);
-      assert.deepEqual(completed, { phase: 'completed', roomId, matchId, completedAt: deadline, reason: 'deadline', outcome: 'draw' });
+      assert.deepEqual(completed, {
+        phase: 'completed',
+        roomId,
+        matchId,
+        completedAt: deadline,
+        reason: 'deadline',
+        outcome: 'draw',
+        answer: target,
+        guesses: [],
+        opponent: { nickname: 'Bo', guessesCount: 0, solved: false },
+      });
       const { socket: guest } = await openSocket(bo.credential);
       assert.equal(success(await send(guest, 'room:create')).phase, 'lobby');
       assert.equal(success(await send(guest, 'state:get', { matchId })).phase, 'completed');
@@ -420,12 +430,26 @@ test('PostgreSQL-backed guest and duel APIs', {
       failure(await send(outsider, 'match:guess', guess), 'FORBIDDEN');
       assert.deepEqual(closedUpdates, []);
 
-      for (const [participant, outcome] of [[ada, 'win'], [bo, 'loss']]) {
+      for (const [participant, outcome, ownGuesses, opponentName] of [
+        [ada, 'win', [{ word: target, marks: Array(5).fill('correct') }], 'Bo'],
+        [bo, 'loss', [], 'Ada'],
+      ]) {
         const history = await fetch(`${url}/history`, {
           headers: { Authorization: `Bearer ${participant.credential}` }, signal: AbortSignal.timeout(3000),
         });
         assert.equal(history.status, 200);
-        assert.deepEqual(await history.json(), [{ id: matchId, mode: 'duel', outcome, completedAt: secondResult.completedAt }]);
+        assert.deepEqual(await history.json(), [{
+          id: matchId,
+          mode: 'duel',
+          outcome,
+          completedAt: secondResult.completedAt,
+          answer: target,
+          guesses: ownGuesses,
+          winnerNickname: 'Ada',
+          winnerGuesses: 1,
+          solved: true,
+          opponentNickname: opponentName,
+        }]);
       }
     });
 

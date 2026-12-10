@@ -107,7 +107,7 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
   }
 
   async function finishEnding(client: PoolClient, room: Room, match: Match, participants: Participant[], ending: Ending) {
-    const guesses = ending.reason === 'deadline' ? await guessesIn(client, match.id) : [];
+    const guesses = await guessesIn(client, match.id);
     const winner = ending.reason === 'deadline' ? bestPlayer(guesses, participants[0], participants[1]) : ending.winner;
     await finish(client, room, match, ending.reason, winner, new Date(ending.at));
     return updatesFor(participants, (id) => matchView(room, match, participants, guesses, id));
@@ -122,10 +122,35 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
 
   function matchView(room: Room, match: Match, participants: Participant[], guesses: StoredGuess[], playerId: string, seats: Seat[] = []): ActiveMatch | MatchResult {
     const base = { roomId: room.id, matchId: match.id, version: room.version };
-    if (match.finished_at && match.outcome) return { ...base, phase: 'completed', completedAt: match.finished_at.toISOString(),
-      reason: match.outcome, outcome: match.outcome === 'abandoned' ? 'no_winner'
-        : match.winner_id === null ? 'draw' : match.winner_id === playerId ? 'win' : 'loss' };
     const opponent = participants.find((seat) => seat.guest_id !== playerId)!;
+    if (match.finished_at && match.outcome) {
+      const ownBoard = boardFor(guesses, playerId);
+      const opponentBoard = boardFor(guesses, opponent.guest_id);
+      const winnerParticipant = match.winner_id ? participants.find((seat) => seat.guest_id === match.winner_id) : undefined;
+      const winnerBoard = winnerParticipant ? boardFor(guesses, winnerParticipant.guest_id) : undefined;
+      return {
+        ...base,
+        phase: 'completed',
+        completedAt: match.finished_at.toISOString(),
+        reason: match.outcome,
+        outcome: match.outcome === 'abandoned' ? 'no_winner'
+          : match.winner_id === null ? 'draw' : match.winner_id === playerId ? 'win' : 'loss',
+        answer: match.target,
+        guesses: ownBoard,
+        ...(winnerParticipant && winnerBoard ? {
+          winner: {
+            nickname: winnerParticipant.nickname,
+            guessesCount: winnerBoard.length,
+            solved: match.outcome === 'solved',
+          },
+        } : {}),
+        opponent: {
+          nickname: opponent.nickname,
+          guessesCount: opponentBoard.length,
+          solved: match.outcome === 'solved' && match.winner_id === opponent.guest_id,
+        },
+      };
+    }
     return { ...base, phase: 'active', serverTime: new Date(now()).toISOString(), deadline: match.deadline_at.toISOString(),
       guesses: boardFor(guesses, playerId), opponent: { nickname: opponent.nickname,
         connected: seats.some((seat) => seat.guest_id === opponent.guest_id && seat.disconnected_at === null),
@@ -436,7 +461,8 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
       requireMember(participants, actor.playerId);
       if (match.finished_at) {
         await syncCompletedRoom(client, room, match, participants, now());
-        return { data: matchView(room, match, participants, [], actor.playerId), updates: [] };
+        const guesses = await guessesIn(client, match.id);
+        return { data: matchView(room, match, participants, guesses, actor.playerId), updates: [] };
       }
       const seats = await seatsIn(client, room.id);
       const at = now();
@@ -444,7 +470,8 @@ export function createDuelService(pool: Pool, connected: (id: string) => boolean
       if (ending.at <= at) {
         const updates = await finishEnding(client, room, match, participants, ending);
         await syncCompletedRoom(client, room, match, participants, at);
-        return { data: matchView(room, match, participants, [], actor.playerId), updates };
+        const ownSnapshot = updates.find((update) => update.playerId === actor.playerId)?.snapshot;
+        return { data: ownSnapshot ?? matchView(room, match, participants, await guessesIn(client, match.id), actor.playerId), updates };
       }
       requirePresent(requireMember(seats, actor.playerId), at);
       const guesses = await guessesIn(client, match.id);

@@ -19,4 +19,11 @@ export const mockActive: ActiveMatch = {
 export const mockResult: MatchResult = {
   phase: 'completed', roomId: mockActive.roomId, matchId: mockActive.matchId, version: 4,
   completedAt: '2026-01-01T12:00:30Z', reason: 'solved', outcome: 'win',
+  answer: 'APPLE',
+  guesses: [
+    { word: 'CRANE', marks: ['absent', 'absent', 'present', 'absent', 'correct'] },
+    { word: 'APPLE', marks: ['correct', 'correct', 'correct', 'correct', 'correct'] },
+  ],
+  winner: { nickname: 'Player', guessesCount: 2, solved: true },
+  opponent: { nickname: 'Demo friend', guessesCount: 1, solved: false },
 };

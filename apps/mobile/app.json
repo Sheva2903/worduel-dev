@@ -22,6 +22,17 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "5349aebe-215f-43e6-a7ce-41e1c46bc697"
+      }
+    },
+    "owner": "christran1207",
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite",
+      "expo-status-bar"
+    ]
   }
 }

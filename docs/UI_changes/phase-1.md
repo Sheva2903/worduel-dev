@@ -1,8 +1,8 @@
 # UI Changes — Phase 1
 
-- **Phase:** `1.0`
-- **Last updated:** `2026-12-09`
-- **Scope:** UI/UX minimalism polish, tactile interactions, free-cursor tile editing, fixed keyboard layout, and offline word definitions for Worduel mobile.
+- **Phase:** `1.1`
+- **Last updated:** `2026-12-10`
+- **Scope:** UI/UX minimalism polish, tactile interactions, free-cursor tile editing, fixed keyboard layout, offline word definitions, and SDK 58 native build compatibility fix.
 
 > **Versioning convention:** Minor follow-up adjustments to this UI pass are appended as `Phase 1.1` (with updated date) inside this file. Major feature or structural redesigns start a new `phase-2.md` file in `docs/UI_changes/`.
 
@@ -48,3 +48,12 @@
 - `apps/mobile/components.tsx`, `apps/mobile/App.tsx`, `apps/mobile/LiveDuel.tsx`, `apps/mobile/storage.ts`
 - `apps/mobile/game.test.mjs`, `apps/mobile/storage.test.mjs`
 - `docs/UI_changes/phase-1.md`
+
+---
+
+## Phase 1.1 (`2026-12-10`) — Android APK Startup & SafeAreaView Fix
+
+- **Issue:** Release Android APK crashed immediately on launch with `Error: Cannot find native module 'ExpoSQLite'` caused by a native ABI mismatch (`NoSuchMethodError` on `SharedObjectRegistry.register` between `expo-modules-core@58.0.28` / `expo@58.0.21` and `expo-sqlite@58.0.17`). Additionally, iOS Expo Go emitted a deprecation warning for `SafeAreaView` from `react-native`.
+- **Fix:**
+  - Aligned Expo SDK 58 packages via `npx expo install --fix` (`expo@~58.1.2`, `expo-modules-core@58.2.1`, `expo-sqlite@~58.0.18`, `expo-secure-store@~58.0.4`, `expo-status-bar@~58.0.6`, `react-native@0.88.2`) and registered `expo-secure-store`, `expo-sqlite`, and `expo-status-bar` in `apps/mobile/app.json` (`plugins`).
+  - Installed `react-native-safe-area-context@~5.11.1` and migrated `App.tsx` to use `SafeAreaProvider` and `SafeAreaView` from `react-native-safe-area-context`.

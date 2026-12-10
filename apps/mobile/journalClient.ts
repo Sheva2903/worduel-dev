@@ -6,13 +6,32 @@ import { guestSessionStore } from './guestSessionStorage';
 import { getGuestSession } from './lobbyClient';
 import type { SoloRecord } from './storage';
 
+function isGuessList(value: unknown): boolean {
+  return Array.isArray(value) && value.length <= 6 && value.every((guess) =>
+    Boolean(guess) && typeof guess === 'object' && 'word' in guess && 'marks' in guess &&
+    typeof guess.word === 'string' && /^[A-Z]{5}$/.test(guess.word) &&
+    Array.isArray(guess.marks) && guess.marks.length === 5 &&
+    guess.marks.every((mark: unknown) => mark === 'correct' || mark === 'present' || mark === 'absent'),
+  );
+}
+
 function isHistoryEntry(value: unknown): value is HistoryEntry {
   if (!value || typeof value !== 'object' || !('id' in value) || !('completedAt' in value) ||
       !('mode' in value) || !('outcome' in value) || typeof value.id !== 'string' ||
       typeof value.completedAt !== 'string' || !Number.isFinite(Date.parse(value.completedAt))) return false;
   const { mode, outcome } = value;
   if (mode === 'solo') return outcome === 'win' || outcome === 'loss';
-  return mode === 'duel' && (outcome === 'win' || outcome === 'loss' || outcome === 'draw' || outcome === 'no_winner');
+  if (mode !== 'duel' || !(outcome === 'win' || outcome === 'loss' || outcome === 'draw' || outcome === 'no_winner')) {
+    return false;
+  }
+  const entry = value as Record<string, unknown>;
+  if (entry.answer !== undefined && (typeof entry.answer !== 'string' || !/^[A-Z]{5}$/.test(entry.answer))) return false;
+  if (entry.guesses !== undefined && !isGuessList(entry.guesses)) return false;
+  if (entry.winnerNickname !== undefined && typeof entry.winnerNickname !== 'string') return false;
+  if (entry.winnerGuesses !== undefined && (typeof entry.winnerGuesses !== 'number' || !Number.isInteger(entry.winnerGuesses) || entry.winnerGuesses < 0)) return false;
+  if (entry.solved !== undefined && typeof entry.solved !== 'boolean') return false;
+  if (entry.opponentNickname !== undefined && typeof entry.opponentNickname !== 'string') return false;
+  return true;
 }
 
 async function journalRequest(

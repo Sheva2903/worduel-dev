@@ -7,13 +7,13 @@ import {
   Image,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
   Text,
   TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { randomUUID } from 'expo-crypto';
 import { evaluateGuess, type Guess } from './game';
@@ -26,7 +26,7 @@ import { demoAnswer, demoWords } from './prototypeData';
 import { openStorage } from './persistence';
 import { loadData, saveData, type SoloRecord, type SavedData, type Storage } from './storage';
 import { useJournal } from './journalClient';
-import { displayDate, mergeJournal, outcomeLabel, type JournalRecord } from './journal';
+import { displayDate, duelSummaryLabel, mergeJournal, outcomeLabel, type JournalRecord } from './journal';
 import { useLobby } from './useLobby';
 import { LiveDuel } from './LiveDuel';
 import {
@@ -99,7 +99,7 @@ function AnimatedNavButton({
       navLocked.current = false;
       fillAnim.setValue(0);
       onPress();
-    }, 600);
+    }, 100);
   }
 
   const backgroundColor = fillAnim.interpolate({
@@ -160,6 +160,14 @@ function AnimatedNavButton({
 }
 
 export default function App() {
+  return (
+    <SafeAreaProvider>
+      <WorduelApp />
+    </SafeAreaProvider>
+  );
+}
+
+function WorduelApp() {
   const { width, height } = useWindowDimensions();
   const [screen, setScreen] = useState<Screen>('home');
   const [nickname, setNickname] = useState('Player');
@@ -770,6 +778,12 @@ export default function App() {
               onSubmit={lobby.submitGuess}
               onRefresh={lobby.refreshDuel}
               onDone={goBack}
+              onViewJournal={() => {
+                if (lobby.duel?.phase === 'completed') {
+                  lobby.dismissDuel();
+                  setScreen('stats');
+                }
+              }}
             />
           )}
 
@@ -927,6 +941,7 @@ export default function App() {
                 {records.length ? (
                   records.map((record) => {
                     const definition = getWordDefinition(record.answer);
+                    const duelDetail = duelSummaryLabel(record);
                     return (
                       <Pressable
                         key={`${record.mode}:${record.id}`}
@@ -949,7 +964,9 @@ export default function App() {
                             </Text>
                           )}
                           {record.answer && <Text style={s.journalMode}>{record.mode === 'solo' ? 'Solo practice' : 'The duel'}</Text>}
-                          <Text style={s.journalMeta}>{outcomeLabel(record.outcome)} · {displayDate(record)}</Text>
+                          <Text style={s.journalMeta}>
+                            {[outcomeLabel(record.outcome), duelDetail, displayDate(record)].filter(Boolean).join(' · ')}
+                          </Text>
                         </View>
                       </Pressable>
                     );
@@ -977,7 +994,7 @@ export default function App() {
                     : 'The duel'}
                 </Text>
                 <Text style={s.body}>
-                  {displayDate(selectedRecord)} · {outcomeLabel(selectedRecord.outcome)}
+                  {[displayDate(selectedRecord), outcomeLabel(selectedRecord.outcome), duelSummaryLabel(selectedRecord)].filter(Boolean).join(' · ')}
                 </Text>
                 {selectedRecord.guesses && (
                   <>
